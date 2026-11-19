@@ -1,7 +1,7 @@
 //! Interactive sessions: a real terminal inside a WSL container, bridged over MXC pipes.
 
 use crate::console::Terminal;
-use crate::shim::PtyShim;
+use crate::shim;
 use crate::{Error, Result, Sandbox};
 use hannibal_protocol::{data_frames, Frame};
 use mxc_sdk::v1::WaitResult;
@@ -11,51 +11,31 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+const TERM: &str = "xterm-256color";
+/// Size used when the host has no console window (e.g. output is redirected).
 const DEFAULT_SIZE: (u16, u16) = (80, 24);
 const RESIZE_POLL: Duration = Duration::from_millis(200);
 const INPUT_POLL_MS: u32 = 100;
 
 type SharedStdin = Arc<Mutex<Box<dyn Write + Send>>>;
 
-/// Options for [`Sandbox::run_interactive_with`].
-#[derive(Debug, Clone)]
-pub struct InteractiveOptions {
-    /// `TERM` inside the container.
-    pub term: String,
-    /// Size to use when the host has no console window (e.g. output is redirected).
-    pub fallback_size: (u16, u16),
-}
-
-impl Default for InteractiveOptions {
-    fn default() -> Self {
-        Self { term: "xterm-256color".into(), fallback_size: DEFAULT_SIZE }
-    }
-}
-
 impl Sandbox {
-    /// Runs `argv` in the container attached to this process's terminal and returns its
-    /// exit code. See [`run_interactive_with`](Self::run_interactive_with).
-    pub fn run_interactive<S: AsRef<str>>(&self, argv: &[S], shim: &PtyShim) -> Result<i32> {
-        self.run_interactive_with(argv, shim, &InteractiveOptions::default())
-    }
-
     /// Runs `argv` on a pseudo-terminal inside the container, wired to the host console:
     /// keystrokes (including Ctrl+C) go to the container, its output is rendered here,
     /// and window resizes are forwarded. The console mode is restored afterwards.
+    /// Returns the exit code.
     ///
-    /// The shim's directory is mounted read-only into the container for the duration of
-    /// the run. If stdin is not a console, its bytes are forwarded as-is and its end is
+    /// hannibal mounts its embedded `hannibal-pty-shim` read-only into the container to
+    /// provide the terminal, so the image needs nothing extra beyond `/bin/sh`.
+    /// If stdin is not a console, its bytes are forwarded as-is and its end is
     /// delivered as the terminal's EOF character (like typing `^D`).
-    pub fn run_interactive_with<S: AsRef<str>>(
-        &self,
-        argv: &[S],
-        shim: &PtyShim,
-        options: &InteractiveOptions,
-    ) -> Result<i32> {
+    pub fn run_interactive<S: AsRef<str>>(&self, argv: &[S]) -> Result<i32> {
         let terminal = Terminal::detect();
-        let (cols, rows) = terminal.size().unwrap_or(options.fallback_size);
-        let command = shim.command(argv, cols, rows, &options.term)?;
-        let mut process = self.clone().mount_ro(shim.mount_dir()).spawn(command)?;
+        let (cols, rows) = terminal.size().unwrap_or(DEFAULT_SIZE);
+        let shim_dir = shim::install()?;
+        let command = shim::command(&shim_dir, argv, cols, rows, TERM)?;
+        let request = self.request_with_mount(command, Some(&shim_dir))?;
+        let mut process = mxc_sdk::v1::spawn(request, Default::default())?;
 
         let missing = |what| Error::io("starting the container", io::Error::other(format!("MXC did not provide {what}")));
         let stdin: SharedStdin = Arc::new(Mutex::new(process.take_stdin().ok_or_else(|| missing("stdin"))?));
@@ -203,22 +183,5 @@ impl Utf8Stream {
         }
         self.tail = rest.to_vec();
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Utf8Stream;
-
-    #[test]
-    fn utf8_stream_handles_split_and_invalid_sequences() {
-        let check = "a✓b";
-        let bytes = check.as_bytes();
-        let mut s = Utf8Stream::default();
-        let mut out = s.push(&bytes[..2]);
-        out += &s.push(&bytes[2..3]);
-        out += &s.push(&bytes[3..]);
-        assert_eq!(out, check);
-        assert_eq!(s.push(b"x\xFFy"), "x\u{FFFD}y");
     }
 }

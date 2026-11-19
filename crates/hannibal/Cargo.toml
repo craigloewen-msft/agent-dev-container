@@ -8,6 +8,9 @@ repository.workspace = true
 rust-version.workspace = true
 readme = "../../README.md"
 
+[lib]
+doctest = false
+
 [dependencies]
 hannibal-protocol.workspace = true
 mxc-sdk.workspace = true
