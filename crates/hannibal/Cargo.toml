@@ -1,0 +1,21 @@
+[package]
+name = "hannibal"
+description = "Run AI agents inside WSL containers with MXC containment policies and a real interactive terminal."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+hannibal-protocol.workspace = true
+mxc-sdk.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }

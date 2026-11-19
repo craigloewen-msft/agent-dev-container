@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hannibal",
+    "crates/hannibal-protocol",
+    "crates/hannibal-pty-shim",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/craigloewen-msft/hannibal"
+rust-version = "1.93"
+
+[workspace.dependencies]
+hannibal-protocol = { path = "crates/hannibal-protocol", version = "0.1.0" }
+mxc-sdk = { version = "1.1.0", features = ["wslc"] }
+thiserror = "2"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
