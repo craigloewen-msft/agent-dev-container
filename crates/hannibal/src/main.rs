@@ -123,7 +123,7 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(e) => {
-            log(&format!("{} {e:#}", "❌ error:".red().bold()));
+            log(&format!("{} {e:#}", "error:".red().bold()));
             ExitCode::FAILURE
         }
     }
@@ -175,10 +175,11 @@ fn delete(name: Option<String>) -> anyhow::Result<i32> {
     };
     let agent = agents.delete(&name)?;
     if agent.folder.as_os_str().is_empty() {
-        log(&format!("deleted agent dev container '{name}'"));
+        log(&format!("Deleted agent dev container '{name}'").green().to_string());
     } else {
         log(&format!(
-            "deleted agent dev container '{name}'; its folder {} and definition are untouched",
+            "{} (its folder {} and definition are untouched)",
+            format!("Deleted agent dev container '{name}'").green(),
             agent.folder.display()
         ));
     }
@@ -194,7 +195,7 @@ fn run(agent: &'static Supported, args: RunArgs) -> anyhow::Result<i32> {
     let mut code = run_in(agent, &session, &cwd, args.shell, args.args)?;
     // The agent may have changed its definition: apply it and carry on.
     while session.config_changed() && std::io::stdin().is_terminal() {
-        log("the dev container definition changed during the session");
+        log("The dev container definition changed during the session");
         session = session.refresh()?;
         if !session.rebuilt() {
             break;
@@ -209,18 +210,18 @@ fn run(agent: &'static Supported, args: RunArgs) -> anyhow::Result<i32> {
 fn describe(agent: &Supported, session: &Session, cwd: &Path) {
     match session.agent() {
         None => log(&format!(
-            "using a temporary dev container; what you install outside the definition is gone when {} exits",
+            "Using a temporary dev container; what you install outside the definition is gone when {} exits",
             agent.title
         )),
         Some(info) => {
             let name = &info.name;
             if session.is_new() && !session.rebuilt() {
-                log(&format!("creating agent dev container '{name}' for {}", info.folder.display()));
+                log(&format!("Creating agent dev container {} for {}", name.bold(), info.folder.display()));
             } else if !session.is_new() {
-                log(&format!("resuming agent dev container '{name}'"));
+                log(&format!("Resuming agent dev container {}", name.bold()));
             }
             if !cwd.starts_with(&info.folder) {
-                log(&format!("agent '{name}' works in {}, so it starts there", info.folder.display()));
+                log(&format!("Agent {} works in {}, so it starts there", name.bold(), info.folder.display()));
             }
         }
     }
@@ -232,11 +233,13 @@ fn run_in(agent: &Supported, session: &Session, cwd: &Path, shell: bool, args: V
     let (program, args) = if shell { ("bash", args) } else { (agent.program, (agent.add_hint)(hint(session)?, args)) };
     let argv: Vec<String> = std::iter::once(program.to_string()).chain(args).collect();
     let code = sandbox.run_interactive(&argv)?;
+    let exited = format!("{program} exited with code {code}");
+    let exited = if code == 0 { exited.green().to_string() } else { exited.yellow().to_string() };
     match session.agent() {
-        None => log(&format!("{program} exited ({code}); the temporary dev container was deleted")),
+        None => log(&format!("{exited}; the temporary dev container was deleted")),
         Some(info) => log(&format!(
-            "{program} exited ({code}); agent dev container '{}' is stopped and kept for the next run",
-            info.name
+            "{exited}; agent dev container {} is stopped and kept for the next run",
+            info.name.bold()
         )),
     }
     Ok(code)
@@ -256,5 +259,5 @@ fn hint(session: &Session) -> Result<String> {
 }
 
 fn log(message: &str) {
-    anstream::eprintln!("{} {message}", "🐘 hannibal:".magenta().bold());
+    anstream::eprintln!("{message}");
 }

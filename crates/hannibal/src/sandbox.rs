@@ -78,9 +78,9 @@ impl Starting {
         let grown = self.import.map_or(0, Bar::finish);
         let time = crate::devcontainer::elapsed(self.since);
         if self.new_store || grown >= IMPORT_NOTICED {
-            self.messages.info(&format!("imported the image and started the container in {time}"));
+            self.messages.success(&format!("Imported the image and started the container in {time}"));
         } else {
-            self.messages.info(&format!("container started in {time}"));
+            self.messages.success(&format!("Container started in {time}"));
         }
     }
 }
@@ -125,7 +125,7 @@ impl Sandbox {
                 .map(|p| format!("{p} (read-write)"))
                 .chain(fs.readonly_paths.iter().filter(|p| **p != shim).map(|p| format!("{p} (read-only)")))
                 .collect();
-            messages.info(&format!("sharing {}", shares.join(", ")));
+            messages.info(&format!("Sharing {}", shares.join(", ")));
         }
         if let Some(start) = &self.start_message {
             messages.info(start);

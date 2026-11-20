@@ -233,7 +233,7 @@ impl Agents {
 
         let config_path = match config_arg.or_else(|| record.as_ref().map(|r| r.config.clone())) {
             Some(path) if path.is_file() => {
-                self.messages.info(&format!("definition {}", path.display()));
+                self.messages.info(&format!("Using dev container definition {}", path.display()));
                 path
             }
             Some(path) if args.config.is_some() => {
@@ -241,12 +241,12 @@ impl Agents {
             }
             _ => match Config::find(&workspace) {
                 Some(path) => {
-                    self.messages.info(&format!("definition {}", path.display()));
+                    self.messages.info(&format!("Using dev container definition {}", path.display()));
                     path
                 }
                 None => {
                     let path = Config::create(&workspace, kind.template)?;
-                    self.messages.info(&format!("created dev container definition {}", path.display()));
+                    self.messages.info(&format!("Created dev container definition {}", path.display()));
                     path
                 }
             },
@@ -297,7 +297,7 @@ impl Agents {
             if args.rebuild || !changes.is_empty() {
                 use_new = args.rebuild || self.confirm_rebuild(&name, &changes);
                 if use_new {
-                    self.messages.info(&format!("recreating agent dev container '{name}': deleting container {container}"));
+                    self.messages.info(&format!("Recreating agent dev container '{name}' (deleting container {container})"));
                     remove_container(&container)?;
                     session.rebuilt = true;
                 } else {
@@ -347,7 +347,7 @@ impl Agents {
 
     /// Asks whether to recreate agent `name`'s container for `changes`.
     fn confirm_rebuild(&self, name: &str, changes: &[String]) -> bool {
-        let mut text = format!("the dev container definition of agent '{name}' changed:\n");
+        let mut text = format!("The dev container definition of agent '{name}' changed:\n");
         for change in changes {
             text += &format!("  {change}\n");
         }
@@ -534,12 +534,12 @@ impl Session {
         let container = self.agent.as_ref().map(|a| a.info.container.as_str());
         let image = self.dev_container.image();
         let start = match container {
-            None => format!("starting a temporary container from {image}"),
+            None => format!("Starting a temporary container from {image}"),
             Some(container) if self.is_new() => format!(
-                "creating container {container}: MXC imports image {image} into its new store first, \
-                 which can take a minute"
+                "Creating container {container} (MXC imports image {image} into its new store first, \
+                 which can take a minute)"
             ),
-            Some(container) => format!("starting container {container}"),
+            Some(container) => format!("Starting container {container}"),
         };
         let new_store = container.is_some() && self.is_new();
         Ok(self.dev_container.sandbox(cwd, container)?.progress(self.agents.messages.clone(), start, new_store))

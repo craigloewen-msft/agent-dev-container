@@ -30,14 +30,14 @@ fn add_hint(hint: String, args: Vec<String>) -> Vec<String> {
 fn share_config(sandbox: Sandbox) -> Sandbox {
     match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
         Some(dir) => {
-            log(&format!("using the Claude Code config in {} (CLAUDE_CONFIG_DIR)", Path::new(&dir).display()));
+            log(&format!("Using the Claude Code config in {} (CLAUDE_CONFIG_DIR)", Path::new(&dir).display()));
             sandbox.config(HostConfig::dir(dir).env("CLAUDE_CONFIG_DIR"))
         }
         None => {
             let home = HostConfig::home_dir(".claude");
             match home.host_path() {
-                Ok(path) if path.exists() => log(&format!("using the Windows Claude Code config in {}", path.display())),
-                Ok(path) => log(&format!("no Claude Code config yet; setup in the container is saved to {}", path.display())),
+                Ok(path) if path.exists() => log(&format!("Using the Windows Claude Code config in {}", path.display())),
+                Ok(path) => log(&format!("No Claude Code config yet; setup in the container is saved to {}", path.display())),
                 Err(_) => {}
             }
             sandbox.config(home).config(HostConfig::home_file(".claude.json", "{}"))

@@ -46,8 +46,13 @@ impl Messages {
         (self.0)(message)
     }
 
+    /// Something that finished well, in green.
+    pub fn success(&self, message: &str) {
+        (self.0)(&message.green().to_string())
+    }
+
     pub fn warn(&self, message: &str) {
-        (self.0)(&format!("{} {message}", "⚠️ warning:".yellow().bold()))
+        (self.0)(&format!("{} {message}", "warning:".yellow().bold()))
     }
 }
 
@@ -176,7 +181,7 @@ impl DevContainer {
         let run = |c: &Command, on_failure: &str| {
             format!(
                 "echo {} >&2; (cd {workspace} && {}) </dev/null >&2 || {on_failure}; ",
-                quote(&format!("dev container: {}: {}", c.stage, c.command)),
+                quote(&format!("Running {}: {}", c.stage, c.command)),
                 c.command
             )
         };
@@ -185,7 +190,7 @@ impl DevContainer {
             script += &format!("if [ ! -e \"{CREATED_MARKER}\" ]; then ");
             for command in &self.create_commands {
                 let message = format!(
-                    "dev container: {} failed; fix it in {} and run again",
+                    "error: {} failed; fix it in {} and run again",
                     command.stage,
                     self.config.display()
                 );
@@ -194,7 +199,7 @@ impl DevContainer {
             script += &format!("mkdir -p \"$(dirname \"{CREATED_MARKER}\")\" && touch \"{CREATED_MARKER}\"; fi; ");
         }
         for command in &self.start_commands {
-            let message = format!("dev container: warning: {} failed", command.stage);
+            let message = format!("warning: {} failed", command.stage);
             script += &run(command, &format!("echo {} >&2", quote(&message)));
         }
         Ok(script)
