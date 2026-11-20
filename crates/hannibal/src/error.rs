@@ -18,6 +18,10 @@ pub enum Error {
     #[error("{0}")]
     Agent(String),
 
+    /// A dev container definition is invalid, or building its image failed.
+    #[error("{0}")]
+    DevContainer(String),
+
     /// Installing or updating a [`Tool`](crate::tools::Tool) failed.
     #[error("{0}")]
     Tool(String),
@@ -35,6 +39,12 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 impl From<mxc_sdk::v1::Error> for Error {
     fn from(e: mxc_sdk::v1::Error) -> Self {
         Error::Mxc(e)
+    }
+}
+
+impl From<devcontainer_spec::Error> for Error {
+    fn from(e: devcontainer_spec::Error) -> Self {
+        Error::DevContainer(e.to_string())
     }
 }
 

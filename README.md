@@ -24,14 +24,14 @@ the container. The container has full network access and no host environment.
 | Share folders, rewrite Windows paths in arguments, git interop | [docs/sharing.md](docs/sharing.md) |
 | Share the user's Windows config live in every container | [docs/host-config.md](docs/host-config.md) |
 | Keep the agent's CLI on the host, auto-updated and injected | [docs/tools.md](docs/tools.md) |
-| Agents: long-lived containers with shared CLI flags | [docs/agents.md](docs/agents.md) |
+| Agent dev containers: long-lived, built from `devcontainer.json`, with shared CLI flags | [docs/devcontainers.md](docs/devcontainers.md) |
 | PTY shim, crates, limitations | [docs/architecture.md](docs/architecture.md) |
 
 ## Requirements
 
 * Windows 11 with **WSL ≥ 3.0.5** (`wsl --update`).
 * Rust ≥ 1.93 (MSVC) and `rustup target add x86_64-unknown-linux-musl`.
-* MXC with named containers, checked out at `C:\cDev\mxc` (see [docs/agents.md](docs/agents.md)).
+* MXC with named containers, checked out at `C:\cDev\mxc` (see [docs/devcontainers.md](docs/devcontainers.md)).
 
 ## Shipping
 
@@ -39,3 +39,6 @@ Put `wslcsdk.dll` (staged into `target\<profile>\`) next to your exe, and pass y
 exported with `wslc save` to `image_tar`. Use content-versioned tags: a tag already in the
 store isn't re-imported. See [`claude-code-wslc-mxc`](../claude-code-wslc-mxc) for a full
 example.
+
+[`crates/devcontainer-spec`](crates/devcontainer-spec) is a standalone `devcontainer.json` and
+Features library, usable without hannibal.

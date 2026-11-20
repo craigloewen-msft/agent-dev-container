@@ -42,7 +42,8 @@ pub fn dir() -> PathBuf {
 }
 
 /// The C library of a Linux image; tools ship a build for each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Libc {
     /// glibc (Debian, Ubuntu, Fedora, ...).
     Gnu,
@@ -569,7 +570,7 @@ pub fn get_text(url: &str) -> Result<String, BoxError> {
     Ok(agent(Some(Duration::from_secs(10))).get(url).call()?.into_body().read_to_string()?)
 }
 
-fn agent(timeout: Option<Duration>) -> ureq::Agent {
+pub(crate) fn agent(timeout: Option<Duration>) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)

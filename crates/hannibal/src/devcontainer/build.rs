@@ -1,0 +1,296 @@
+//! Building a dev container's image with `wslc build`, and caching it as a tar for MXC.
+//!
+//! The base is the definition's `image` (pulled when missing) or its Dockerfile (built and
+//! tagged by the Dockerfile's content). The features are then installed on top of it with
+//! the build [`devcontainer_spec::write_features_build`] generates, ending with
+//! `USER <remoteUser>`. The result is tagged by the content of that build (base image id,
+//! generated Dockerfile and feature files), saved to `%LOCALAPPDATA%\hannibal\images\<id>.tar`
+//! for MXC to import, and reused until any of that changes. A tag is never reused for
+//! different content, because MXC never re-imports a tag it already has.
+
+use super::config::Config;
+use super::Messages;
+use crate::tools::Libc;
+use crate::{Error, Result};
+use devcontainer_spec::{Feature, FeatureSource, ImageMetadata, Merged, OciReference};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// A built image.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Image {
+    pub tag: String,
+    #[serde(skip)]
+    pub tar: PathBuf,
+    pub libc: Libc,
+    /// The image's `ENV`.
+    pub env: Vec<(String, String)>,
+    /// The user it runs as (`remoteUser`).
+    pub user: String,
+    /// The definition merged with the base image's metadata and the features.
+    #[serde(skip)]
+    pub merged: Merged,
+}
+
+/// The definition's features to install, in install order, fetched (or, with `refresh`,
+/// fetched again) as needed. Features in `provided` (ids without a version) are skipped:
+/// the app provides them at run time.
+pub(crate) fn features(config: &Config, provided: &[String], refresh: bool, messages: &Messages) -> Result<Vec<Feature>> {
+    let is_provided = |reference: &str| {
+        let id = devcontainer_spec::feature_id(reference);
+        provided.iter().any(|p| devcontainer_spec::feature_id(p) == id)
+    };
+    let mut features = Vec::new();
+    for request in config.spec.feature_requests()? {
+        if is_provided(&request.reference) {
+            continue;
+        }
+        let dir = match &request.source {
+            FeatureSource::Local(dir) => config.dir().join(dir),
+            FeatureSource::Oci(reference) => fetch(reference, &request.reference, refresh, messages)?,
+            FeatureSource::Tarball(_) => {
+                messages.warn(&format!("feature {}: tarball URLs are not supported; skipped", request.reference));
+                continue;
+            }
+            FeatureSource::Legacy(_) => {
+                messages.warn(&format!("feature {}: short feature ids are not supported; skipped", request.reference));
+                continue;
+            }
+        };
+        let feature = Feature::load(&request, &dir)?;
+        let ignored = feature.metadata.container_settings();
+        if !ignored.is_empty() {
+            messages.warn(&format!(
+                "feature {} asks for {}, which MXC doesn't offer; ignored, so parts of it may not work",
+                request.reference,
+                ignored.join(", ")
+            ));
+        }
+        features.push(feature);
+    }
+    for (feature, dependency) in devcontainer_spec::missing_dependencies(&features, provided) {
+        messages.warn(&format!("feature {feature} depends on {dependency}, which isn't in the definition; add it to features"));
+    }
+    Ok(devcontainer_spec::install_order(features, &config.spec.override_feature_install_order))
+}
+
+/// The folder feature `reference` is cached in (`%LOCALAPPDATA%\hannibal\features`),
+/// fetching it first if it isn't cached yet or `refresh` is set.
+fn fetch(reference: &OciReference, written: &str, refresh: bool, messages: &Messages) -> Result<PathBuf> {
+    let safe: String =
+        written.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+    let dir = super::data_dir().join("features").join(safe);
+    if dir.join("devcontainer-feature.json").is_file() && !refresh {
+        return Ok(dir);
+    }
+    messages.info(&format!("fetching feature {written}"));
+    let agent = crate::tools::agent(Some(Duration::from_secs(300)));
+    devcontainer_spec::oci::fetch_feature(&agent, reference, &dir)?;
+    Ok(dir)
+}
+
+/// Builds (or reuses) the image of `config` with `features` installed, tagged
+/// `<image_name>:<id>`. With `rebuild`, the base image is pulled or built again first.
+pub(crate) fn image(
+    config: &Config,
+    features: &[Feature],
+    image_name: &str,
+    rebuild: bool,
+    messages: &Messages,
+) -> Result<Image> {
+    let base = base_image(config, image_name, rebuild, messages)?;
+    let base_info = inspect(&base)?;
+    let merged = devcontainer_spec::merge(&base_info.metadata, features, &config.spec);
+    let users = merged.users(base_info.user.as_deref().unwrap_or_default());
+
+    let context = super::data_dir().join("builds").join(format!("{}-{}", std::process::id(), unique()));
+    let _cleanup = RemoveOnDrop(context.clone());
+    let dockerfile = devcontainer_spec::write_features_build(&context, &base, features, &users)?;
+
+    let mut hash = Sha256::new();
+    hash.update(base_info.id.as_bytes());
+    hash_dir(&mut hash, &context, &context)?;
+    let id: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let tag = format!("{image_name}:{id}");
+    let images = super::data_dir().join("images");
+    let tar = images.join(format!("{id}.tar"));
+    let sidecar = images.join(format!("{id}.json"));
+    if tar.is_file() {
+        if let Some(mut image) = std::fs::read_to_string(&sidecar)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Image>(&text).ok())
+            .filter(|image| image.tag == tag)
+        {
+            image.tar = tar;
+            image.merged = merged;
+            return Ok(image);
+        }
+    }
+
+    messages.info(&format!("building dev container image {tag}"));
+    let mut build = wslc();
+    build.args(["build", "-t", &tag, "-f"]).arg(&dockerfile).arg(&context);
+    run(&mut build, "building the dev container image")?;
+    let built = inspect(&tag)?;
+
+    std::fs::create_dir_all(&images).map_err(|e| Error::io(format!("creating {}", images.display()), e))?;
+    // Export under a unique name and rename, so a concurrent run never sees a partial tar.
+    let partial = images.join(format!("{id}.{}.partial", std::process::id()));
+    let mut save = wslc();
+    save.args(["save", "-o"]).arg(&partial).arg(&tag);
+    if let Err(e) = run(&mut save, "exporting the dev container image") {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&partial, &tar) {
+        let _ = std::fs::remove_file(&partial);
+        if !tar.is_file() {
+            return Err(Error::io(format!("saving {}", tar.display()), e));
+        }
+    }
+    let libc = Libc::detect(&tag, Some(&tar))?;
+    let image = Image { tag, tar, libc, env: built.env, user: users.remote, merged };
+    let text = serde_json::to_string_pretty(&image).expect("images serialize");
+    std::fs::write(&sidecar, text).map_err(|e| Error::io(format!("writing {}", sidecar.display()), e))?;
+    messages.info(&format!("image ready: {} ({})", image.tag, image.libc));
+    Ok(image)
+}
+
+/// The base image reference: the definition's `image` (pulled when it's missing or on
+/// `rebuild`), or its Dockerfile built as `<image_name>-base:<content id>`.
+fn base_image(config: &Config, image_name: &str, rebuild: bool, messages: &Messages) -> Result<String> {
+    let Some((dockerfile, build)) = config.spec.dockerfile() else {
+        let image = config.spec.image.clone().expect("a definition has an image or a Dockerfile");
+        if rebuild || inspect(&image).is_err() {
+            messages.info(&format!("pulling {image}"));
+            let mut pull = wslc();
+            pull.args(["pull", &image]);
+            run(&mut pull, &format!("pulling {image}"))?;
+        }
+        return Ok(image);
+    };
+    let dockerfile = config.dir().join(dockerfile);
+    let context = config.dir().join(build.context.as_deref().unwrap_or("."));
+    let text = std::fs::read_to_string(&dockerfile)
+        .map_err(|e| Error::io(format!("reading Dockerfile {}", dockerfile.display()), e))?;
+    let mut hash = Sha256::new();
+    hash.update(&text);
+    hash.update(format!("\0{:?}\0{:?}\0{}", build.args, build.target, context.display()).to_lowercase());
+    let id: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let tag = format!("{image_name}-base:{id}");
+    if !rebuild && inspect(&tag).is_ok() {
+        return Ok(tag);
+    }
+    messages.info(&format!("building {} as {tag}", dockerfile.display()));
+    let mut cmd = wslc();
+    cmd.args(["build", "-t", &tag, "-f"]).arg(&dockerfile);
+    for (key, value) in &build.args {
+        cmd.arg("--build-arg").arg(format!("{key}={value}"));
+    }
+    if let Some(target) = &build.target {
+        cmd.args(["--target", target]);
+    }
+    cmd.arg(&context);
+    run(&mut cmd, &format!("building {}", dockerfile.display()))?;
+    Ok(tag)
+}
+
+#[derive(Debug, Default)]
+struct Inspected {
+    id: String,
+    user: Option<String>,
+    env: Vec<(String, String)>,
+    metadata: Vec<ImageMetadata>,
+}
+
+/// `wslc image inspect`: the image's id, user, environment and dev container metadata
+/// (an invalid metadata label is ignored).
+fn inspect(image: &str) -> Result<Inspected> {
+    let output = wslc()
+        .args(["image", "inspect", image])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(wslc_missing)?;
+    let failed = || Error::DevContainer(format!("image {image} not found: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    if !output.status.success() {
+        return Err(failed());
+    }
+    let info: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| failed())?;
+    let info = &info[0];
+    let env = info["Config"]["Env"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.as_str()?.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+        .collect();
+    let metadata = info["Config"]["Labels"][ImageMetadata::LABEL]
+        .as_str()
+        .and_then(|label| ImageMetadata::parse_label(label).ok())
+        .unwrap_or_default();
+    Ok(Inspected {
+        id: info["Id"].as_str().ok_or_else(failed)?.to_string(),
+        user: info["Config"]["User"].as_str().map(str::to_string),
+        env,
+        metadata,
+    })
+}
+
+fn wslc() -> Command {
+    let mut cmd = Command::new("wslc");
+    if let Some(session) = std::env::var("WSLC_SESSION").ok().filter(|s| !s.is_empty()) {
+        cmd.args(["--session", &session]);
+    }
+    // Keep stdout for the agent's own output (e.g. `claude -p`); progress goes to stderr.
+    cmd.stdout(std::io::stderr());
+    cmd
+}
+
+fn wslc_missing(e: std::io::Error) -> Error {
+    Error::io("running wslc.exe (install WSL 3.0.5 or later: wsl --update)", e)
+}
+
+fn run(cmd: &mut Command, what: &str) -> Result<()> {
+    let status = cmd.status().map_err(wslc_missing)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::DevContainer(format!("{what} failed ({status}); see the wslc output above")))
+    }
+}
+
+/// Hashes the files under `dir` (paths relative to `root`, and contents), in name order.
+fn hash_dir(hash: &mut Sha256, root: &Path, dir: &Path) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| Error::io(format!("reading {}", dir.display()), e))?
+        .flatten()
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            hash_dir(hash, root, &path)?;
+        } else {
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let bytes = std::fs::read(&path).map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
+            hash.update(format!("{rel}\0{}\0", bytes.len()));
+            hash.update(&bytes);
+        }
+    }
+    Ok(())
+}
+
+fn unique() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

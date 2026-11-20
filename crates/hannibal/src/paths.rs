@@ -9,7 +9,8 @@ use crate::{Error, Result};
 use std::path::Path;
 
 /// How a shared host path is mounted into the container.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Access {
     ReadOnly,
     ReadWrite,

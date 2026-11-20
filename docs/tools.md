@@ -1,7 +1,7 @@
 # Injected tools
 
 `hannibal::tools` keeps an agent's CLI on the **host** and injects it into containers.
-Images don't include it, and [agents](agents.md) never go stale, because every run uses
+Images don't include it, and [agents](devcontainers.md) never go stale, because every run uses
 the version the host has now. The app says where the tool comes from. hannibal downloads,
 verifies, updates and mounts it.
 
@@ -46,7 +46,7 @@ let _ = installed.finish(std::time::Duration::ZERO); // result of a background u
   versions\<ver>\.in-use        shared-locked while a run uses this version
 ```
 
-* The store is mounted **read-only**. [Agents](agents.md) always mount it, so their fixed
+* The store is mounted **read-only**. [Agents](devcontainers.md) always mount it, so their fixed
   mounts don't change when tools are added or updated.
 * Downloads resume where they stopped and are checked against the source's size and
   SHA-256. HTTP uses the Windows certificate store, so it works behind TLS-inspecting

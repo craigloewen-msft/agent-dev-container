@@ -7,9 +7,13 @@
 //! through [`mxc_sdk`]'s WSLC backend with full network access. Host folders are shared
 //! with [`Sandbox::working_dir`] and [`Sandbox::share`] and appear at their WSL location
 //! ([`container_path`]: `C:\src\app` → `/mnt/c/src/app`); nothing is shared by default.
-//! Each run gets a fresh container. [`agents`] keeps long-lived ones instead: named agent
-//! containers per app, each bound to a folder, with list/create/delete, per-folder lookup
-//! and naming, and the matching command-line flags ([`agents::AgentArgs`], for `clap`).
+//! Each run gets a fresh container. [`agents`] keeps long-lived ones instead: **agent dev
+//! containers**, one per workspace, built from its dev container definition
+//! (`devcontainer.json`, read by the [`devcontainer_spec`] crate; image or Dockerfile,
+//! features, lifecycle commands, environment, mounts). A missing definition is created
+//! from the app's template, and a changed one recreates the container after asking. They
+//! come with list/delete and the matching command-line flags ([`agents::AgentArgs`], for
+//! `clap`).
 //!
 //! [`Sandbox::config`] shares the user's config ([`HostConfig`], e.g. `%USERPROFILE%\.my-agent`)
 //! live and read-write, linked into the container user's home, so sign-ins and settings
@@ -35,6 +39,8 @@ mod config;
 mod console;
 #[cfg(windows)]
 mod containers;
+#[cfg(windows)]
+pub mod devcontainer;
 mod error;
 mod git;
 mod interactive;
@@ -44,11 +50,14 @@ mod shim;
 pub mod tools;
 
 #[cfg(windows)]
-pub use agents::{Agent, AgentArgs, AgentInfo, AgentSpec, AgentStatus, Agents};
+pub use agents::{AgentArgs, AgentCommand, AgentInfo, AgentStatus, Agents, Session};
 pub use config::HostConfig;
+#[cfg(windows)]
+pub use devcontainer::{Config as DevContainerConfig, DevContainer};
 pub use error::{Error, Result};
 pub use paths::{container_path, Access};
 pub use sandbox::{RunOutput, Sandbox};
 
+pub use devcontainer_spec;
 pub use hannibal_protocol as protocol;
 pub use mxc_sdk;

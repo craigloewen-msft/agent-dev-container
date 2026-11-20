@@ -272,6 +272,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "devcontainer-spec"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thiserror",
+ "ureq",
+]
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -427,6 +439,7 @@ name = "hannibal"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "devcontainer-spec",
  "hannibal-protocol",
  "mxc-sdk",
  "serde",

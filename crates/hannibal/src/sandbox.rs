@@ -1,4 +1,4 @@
-use crate::agents::{NEW_AGENT_FLAG, TEMPORARY_FLAG};
+use crate::agents::{REBUILD_FLAG, TEMPORARY_FLAG};
 use crate::config::HostConfig;
 use crate::git;
 use crate::paths::{self, Access, MountSet};
@@ -59,6 +59,8 @@ pub struct Sandbox {
     name: Option<String>,
     configs: Vec<HostConfig>,
     tools: Vec<InjectedTool>,
+    image_env: Vec<(String, String)>,
+    setup: String,
 }
 
 /// What [`Sandbox::tool`] needs from an [`InstalledTool`].
@@ -87,6 +89,8 @@ impl Sandbox {
             name: None,
             configs: Vec::new(),
             tools: Vec::new(),
+            image_env: Vec::new(),
+            setup: String::new(),
         }
     }
 
@@ -117,6 +121,18 @@ impl Sandbox {
     /// run with different ones fails listing the differences. Used by [`agents`](crate::agents).
     pub(crate) fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+
+    /// The image's `ENV`, which MXC drops once any variable is set: set under everything else.
+    pub(crate) fn image_env(mut self, env: Vec<(String, String)>) -> Self {
+        self.image_env = env;
+        self
+    }
+
+    /// Shell code run before the command (after `HOME`, `PATH`, tools and configs are set up).
+    pub(crate) fn setup(mut self, script: String) -> Self {
+        self.setup = script;
         self
     }
 
@@ -240,14 +256,15 @@ impl Sandbox {
             std::fs::create_dir_all(&store).map_err(|e| Error::io(format!("creating {}", store.display()), e))?;
             mounts.add(paths::host_path(&store)?, Access::ReadOnly);
         }
-        if !self.configs.is_empty() || !self.tools.is_empty() {
-            command = prelude(&tool_bins, &links) + &command;
+        if !self.configs.is_empty() || !self.tools.is_empty() || !self.setup.is_empty() {
+            command = prelude(&tool_bins, &links) + &self.setup + &command;
+        }
+        let mut git_env = Vec::new();
+        if self.git_interop && !mounts.is_empty() {
+            git_env = git::environment(self.working_dir.as_deref());
         }
         let mut environment = Vec::new();
-        if self.git_interop && !mounts.is_empty() {
-            environment = git::environment(self.working_dir.as_deref());
-        }
-        for (key, value) in config_env.iter().chain(&self.env) {
+        for (key, value) in self.image_env.iter().chain(&git_env).chain(&config_env).chain(&self.env) {
             environment.retain(|(k, _)| k != key);
             environment.push((key.clone(), value.clone()));
         }
@@ -325,8 +342,9 @@ impl Sandbox {
             .filter(|l| !l.is_empty())
             .collect();
         Error::Agent(format!(
-            "agent container '{name}' was created with different shares ({}). An agent's shares are fixed when \
-             it's created: keep extra folders inside the agent's folder, or use {TEMPORARY_FLAG} or {NEW_AGENT_FLAG} <name>",
+            "agent dev container '{name}' was created with different shares ({}). Its shares are fixed when \
+             it's created: add folders to the definition's mounts (which recreates it), run with {REBUILD_FLAG}, \
+             or use {TEMPORARY_FLAG}",
             differences.join("; ")
         ))
     }

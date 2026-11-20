@@ -12,6 +12,7 @@ readme = "../../README.md"
 doctest = false
 
 [dependencies]
+devcontainer-spec.workspace = true
 hannibal-protocol.workspace = true
 mxc-sdk.workspace = true
 serde.workspace = true
