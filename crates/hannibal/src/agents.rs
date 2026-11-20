@@ -299,12 +299,18 @@ impl Agents {
         };
 
         let config_path = match config_arg.or_else(|| record.as_ref().and_then(|r| r.config.clone())) {
-            Some(path) if path.is_file() => path,
+            Some(path) if path.is_file() => {
+                self.messages.info(&format!("definition {}", path.display()));
+                path
+            }
             Some(path) if args.config.is_some() => {
                 return Err(Error::DevContainer(format!("{} does not exist", path.display())));
             }
             _ => match Config::find(&workspace) {
-                Some(path) => path,
+                Some(path) => {
+                    self.messages.info(&format!("definition {}", path.display()));
+                    path
+                }
                 None => {
                     let Some(template) = &self.template else {
                         return Err(Error::DevContainer(format!(
@@ -367,7 +373,7 @@ impl Agents {
             if args.rebuild || !changes.is_empty() {
                 use_new = args.rebuild || self.confirm_rebuild(&name, &changes);
                 if use_new {
-                    self.messages.info(&format!("recreating agent dev container '{name}'"));
+                    self.messages.info(&format!("recreating agent dev container '{name}': deleting container {container}"));
                     remove_container(&container)?;
                     session.rebuilt = true;
                 } else if let Some(old) = old {
@@ -607,7 +613,17 @@ impl Session {
     /// for an agent they must be the same on every run, since its shares are fixed when its
     /// container is created.
     pub fn sandbox(&self, cwd: &Path) -> Result<Sandbox> {
-        self.dev_container.sandbox(cwd, self.agent.as_ref().map(|a| a.info.container.as_str()))
+        let container = self.agent.as_ref().map(|a| a.info.container.as_str());
+        let image = self.dev_container.image();
+        let start = match container {
+            None => format!("starting a temporary container from {image} (MXC imports the image first if needed)"),
+            Some(container) if self.is_new() => format!(
+                "creating container {container} from {image}: MXC imports the image into its new store first, \
+                 which can take a minute"
+            ),
+            Some(container) => format!("starting container {container}"),
+        };
+        Ok(self.dev_container.sandbox(cwd, container)?.progress(self.agents.messages.clone(), start))
     }
 
     /// What the container runs.
@@ -754,7 +770,7 @@ fn ago(now: SystemTime, time: SystemTime) -> String {
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut value = bytes as f64;
     let mut unit = 0;

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A built image.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,9 +74,10 @@ fn fetch(reference: &OciReference, written: &str, refresh: bool, messages: &Mess
         written.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
     let dir = super::data_dir().join("features").join(safe);
     if dir.join("devcontainer-feature.json").is_file() && !refresh {
+        messages.info(&format!("feature {written}: cached"));
         return Ok(dir);
     }
-    messages.info(&format!("fetching feature {written}"));
+    messages.info(&format!("feature {written}: downloading from {}", reference.registry));
     let agent = http_agent(Duration::from_secs(300));
     devcontainer_spec::oci::fetch_feature(&agent, reference, &dir)?;
     Ok(dir)
@@ -129,20 +130,26 @@ pub(crate) fn image(
             .and_then(|text| serde_json::from_str::<Image>(&text).ok())
             .filter(|image| image.tag == tag)
         {
+            messages.info(&format!("image {tag}: up to date"));
             image.tar = tar;
             image.merged = merged;
             return Ok(image);
         }
     }
 
-    messages.info(&format!("building dev container image {tag}"));
+    let with = if features.is_empty() { String::new() } else { format!(" + {} feature(s)", features.len()) };
+    messages.info(&format!("image {tag}: building {base}{with} (no image built for this definition yet)"));
+    let started = Instant::now();
     let mut build = wslc();
     build.args(["build", "-t", &tag, "-f"]).arg(&dockerfile).arg(&context);
     run(&mut build, "building the dev container image")?;
     let built = inspect(&tag)?;
+    messages.info(&format!("image {tag}: built in {}", super::elapsed(started)));
 
     std::fs::create_dir_all(&images).map_err(|e| Error::io(format!("creating {}", images.display()), e))?;
     // Export under a unique name and rename, so a concurrent run never sees a partial tar.
+    messages.info(&format!("image {tag}: exporting to {} for MXC (wslc save)", tar.display()));
+    let started = Instant::now();
     let partial = images.join(format!("{id}.{}.partial", std::process::id()));
     let mut save = wslc();
     save.args(["save", "-o"]).arg(&partial).arg(&tag);
@@ -159,7 +166,13 @@ pub(crate) fn image(
     let image = Image { tag, tar, env: built.env, user: users.remote, merged };
     let text = serde_json::to_string_pretty(&image).expect("images serialize");
     std::fs::write(&sidecar, text).map_err(|e| Error::io(format!("writing {}", sidecar.display()), e))?;
-    messages.info(&format!("image ready: {}", image.tag));
+    let bytes = std::fs::metadata(&image.tar).map_or(0, |m| m.len());
+    messages.info(&format!(
+        "image {}: exported {} in {}",
+        image.tag,
+        crate::agents::size(bytes),
+        super::elapsed(started)
+    ));
     Ok(image)
 }
 
@@ -169,10 +182,14 @@ fn base_image(config: &Config, image_name: &str, rebuild: bool, messages: &Messa
     let Some((dockerfile, build)) = config.spec.dockerfile() else {
         let image = config.spec.image.clone().expect("a definition has an image or a Dockerfile");
         if rebuild || inspect(&image).is_err() {
-            messages.info(&format!("pulling {image}"));
+            messages.info(&format!("base image {image}: pulling"));
+            let started = Instant::now();
             let mut pull = wslc();
             pull.args(["pull", &image]);
             run(&mut pull, &format!("pulling {image}"))?;
+            messages.info(&format!("base image {image}: pulled in {}", super::elapsed(started)));
+        } else {
+            messages.info(&format!("base image {image}: present"));
         }
         return Ok(image);
     };
@@ -186,9 +203,11 @@ fn base_image(config: &Config, image_name: &str, rebuild: bool, messages: &Messa
     let id: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
     let tag = format!("{image_name}-base:{id}");
     if !rebuild && inspect(&tag).is_ok() {
+        messages.info(&format!("base image {tag}: up to date with {}", dockerfile.display()));
         return Ok(tag);
     }
-    messages.info(&format!("building {} as {tag}", dockerfile.display()));
+    messages.info(&format!("base image {tag}: building {}", dockerfile.display()));
+    let started = Instant::now();
     let mut cmd = wslc();
     cmd.args(["build", "-t", &tag, "-f"]).arg(&dockerfile);
     for (key, value) in &build.args {
@@ -199,6 +218,7 @@ fn base_image(config: &Config, image_name: &str, rebuild: bool, messages: &Messa
     }
     cmd.arg(&context);
     run(&mut cmd, &format!("building {}", dockerfile.display()))?;
+    messages.info(&format!("base image {tag}: built in {}", super::elapsed(started)));
     Ok(tag)
 }
 

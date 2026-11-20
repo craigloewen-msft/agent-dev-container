@@ -50,6 +50,17 @@ impl Messages {
     }
 }
 
+/// How long since `start`, e.g. `4.2s` or `1m 05s`.
+pub(crate) fn elapsed(start: std::time::Instant) -> String {
+    let secs = start.elapsed().as_secs_f64();
+    if secs < 60.0 {
+        format!("{secs:.1}s")
+    } else {
+        let secs = secs as u64;
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    }
+}
+
 impl std::fmt::Debug for Messages {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Messages")

@@ -1,5 +1,6 @@
 use crate::agents::{REBUILD_FLAG, TEMPORARY_FLAG};
 use crate::config::HostConfig;
+use crate::devcontainer::Messages;
 use crate::git;
 use crate::paths::{self, Access, MountSet};
 use crate::shim;
@@ -59,6 +60,8 @@ pub struct Sandbox {
     configs: Vec<HostConfig>,
     image_env: Vec<(String, String)>,
     setup: String,
+    messages: Option<Messages>,
+    start_message: Option<String>,
 }
 
 impl Sandbox {
@@ -80,6 +83,40 @@ impl Sandbox {
             configs: Vec::new(),
             image_env: Vec::new(),
             setup: String::new(),
+            messages: None,
+            start_message: None,
+        }
+    }
+
+    /// Reports starting the container (`start`, then the shares) to `messages`.
+    pub(crate) fn progress(mut self, messages: Messages, start: impl Into<String>) -> Self {
+        self.messages = Some(messages);
+        self.start_message = Some(start.into());
+        self
+    }
+
+    /// Reports that `request` is about to start.
+    pub(crate) fn announce(&self, request: &ContainerRequest) {
+        let Some(messages) = &self.messages else { return };
+        if let Some(start) = &self.start_message {
+            messages.info(start);
+        }
+        if let Some(fs) = &request.filesystem {
+            let shim = paths::host_path(&shim::dir()).unwrap_or_default();
+            let shares: Vec<String> = fs
+                .readwrite_paths
+                .iter()
+                .map(|p| format!("{p} (read-write)"))
+                .chain(fs.readonly_paths.iter().filter(|p| **p != shim).map(|p| format!("{p} (read-only)")))
+                .collect();
+            messages.info(&format!("sharing {}", shares.join(", ")));
+        }
+    }
+
+    /// Reports that the container started `since` then.
+    pub(crate) fn started(&self, since: std::time::Instant) {
+        if let Some(messages) = &self.messages {
+            messages.info(&format!("container started in {}", crate::devcontainer::elapsed(since)));
         }
     }
 
@@ -275,7 +312,9 @@ impl Sandbox {
 
     /// Runs `command` to completion and captures its output.
     pub fn run(&self, command: impl Into<String>) -> Result<RunOutput> {
-        let result = v1::run(self.request(command)?, Default::default()).map_err(|e| self.mxc_error(e))?;
+        let request = self.request(command)?;
+        self.announce(&request);
+        let result = v1::run(request, Default::default()).map_err(|e| self.mxc_error(e))?;
         match result.outcome {
             WaitResult::Exited(exit_code) => {
                 Ok(RunOutput { exit_code, stdout: result.stdout, stderr: result.stderr, warnings: result.warnings })
@@ -288,7 +327,12 @@ impl Sandbox {
     ///
     /// Drain stdout/stderr promptly: MXC's output queues are bounded.
     pub fn spawn(&self, command: impl Into<String>) -> Result<MxcProcess> {
-        v1::spawn(self.request(command)?, Default::default()).map_err(|e| self.mxc_error(e))
+        let request = self.request(command)?;
+        self.announce(&request);
+        let since = std::time::Instant::now();
+        let process = v1::spawn(request, Default::default()).map_err(|e| self.mxc_error(e))?;
+        self.started(since);
+        Ok(process)
     }
 
     /// Explains MXC's "created with different settings" for an agent's container in agent
