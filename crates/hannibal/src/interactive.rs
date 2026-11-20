@@ -43,10 +43,11 @@ impl Sandbox {
         let shim = shim::install()?;
         let command = shim::command(&shim, &argv, cols, rows, TERM)?;
         let request = self.build_request(command, &arg_mounts, true)?;
-        self.announce(&request);
-        let since = std::time::Instant::now();
+        let starting = self.announce(&request);
         let mut process = mxc_sdk::v1::spawn(request, Default::default()).map_err(|e| self.mxc_error(e))?;
-        self.started(since);
+        if let Some(starting) = starting {
+            starting.started();
+        }
 
         let missing =
             |what| Error::io("starting the container", io::Error::other(format!("MXC did not provide {what}")));

@@ -3,6 +3,7 @@ use crate::config::HostConfig;
 use crate::devcontainer::Messages;
 use crate::git;
 use crate::paths::{self, Access, MountSet};
+use crate::progress::{self, Bar};
 use crate::shim;
 use crate::{Error, Result};
 use mxc_sdk::v1::{
@@ -10,6 +11,7 @@ use mxc_sdk::v1::{
     NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy, WaitResult,
 };
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 fn absolute(path: &Path) -> Result<String> {
     Ok(std::path::absolute(path)
@@ -62,6 +64,44 @@ pub struct Sandbox {
     setup: String,
     messages: Option<Messages>,
     start_message: Option<String>,
+    new_store: bool,
+}
+
+/// Image bytes taken as MXC importing the image into a store that might have had it.
+const IMPORT_NOTICED: u64 = 32 << 20;
+
+/// The disk of the WSLC store MXC runs container `name` (or a fresh container) in.
+fn store_disk(name: Option<&str>) -> PathBuf {
+    let dir = match name {
+        Some(name) => std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join(r"Microsoft\MXC\wslc\named-containers\stores")
+            .join(name),
+        None => std::env::temp_dir().join("mxc-wslc-sessions"),
+    };
+    dir.join("storage.vhdx")
+}
+
+/// A container being started, from [`Sandbox::announce`].
+pub(crate) struct Starting {
+    messages: Messages,
+    since: Instant,
+    import: Option<Bar>,
+    new_store: bool,
+}
+
+impl Starting {
+    /// Reports that the container started.
+    pub(crate) fn started(self) {
+        let grown = self.import.map_or(0, Bar::finish);
+        let time = crate::devcontainer::elapsed(self.since);
+        if self.new_store || grown >= IMPORT_NOTICED {
+            self.messages.info(&format!("imported the image and started the container in {time}"));
+        } else {
+            self.messages.info(&format!("container started in {time}"));
+        }
+    }
 }
 
 impl Sandbox {
@@ -85,22 +125,23 @@ impl Sandbox {
             setup: String::new(),
             messages: None,
             start_message: None,
+            new_store: false,
         }
     }
 
-    /// Reports starting the container (`start`, then the shares) to `messages`.
-    pub(crate) fn progress(mut self, messages: Messages, start: impl Into<String>) -> Self {
+    /// Reports starting the container to `messages`: the shares, then `start`, then (with a
+    /// progress bar) MXC importing the image, which it does when the container's store
+    /// doesn't have it yet. `new_store`: it certainly doesn't (a new named container).
+    pub(crate) fn progress(mut self, messages: Messages, start: impl Into<String>, new_store: bool) -> Self {
         self.messages = Some(messages);
         self.start_message = Some(start.into());
+        self.new_store = new_store;
         self
     }
 
-    /// Reports that `request` is about to start.
-    pub(crate) fn announce(&self, request: &ContainerRequest) {
-        let Some(messages) = &self.messages else { return };
-        if let Some(start) = &self.start_message {
-            messages.info(start);
-        }
+    /// Reports that `request` is about to start; [`Starting::started`] reports it started.
+    pub(crate) fn announce(&self, request: &ContainerRequest) -> Option<Starting> {
+        let messages = self.messages.clone()?;
         if let Some(fs) = &request.filesystem {
             let shim = paths::host_path(&shim::dir()).unwrap_or_default();
             let shares: Vec<String> = fs
@@ -111,13 +152,20 @@ impl Sandbox {
                 .collect();
             messages.info(&format!("sharing {}", shares.join(", ")));
         }
-    }
-
-    /// Reports that the container started `since` then.
-    pub(crate) fn started(&self, since: std::time::Instant) {
-        if let Some(messages) = &self.messages {
-            messages.info(&format!("container started in {}", crate::devcontainer::elapsed(since)));
+        if let Some(start) = &self.start_message {
+            messages.info(start);
         }
+        // MXC reports no import progress, so it's estimated from the store's disk growing,
+        // which ends up about twice the tar's size.
+        let import = self.image_tar.as_ref().map(|tar| {
+            let disk = store_disk(self.name.as_deref());
+            let base = progress::file_size(&disk);
+            let show_from = if self.new_store { 0 } else { IMPORT_NOTICED };
+            Bar::start(progress::file_size(tar), show_from, move || {
+                progress::file_size(&disk).saturating_sub(base) / 2
+            })
+        });
+        Some(Starting { messages, since: Instant::now(), import, new_store: self.new_store })
     }
 
     /// Shares the user's config `config` with the container, live and read-write: the
@@ -313,7 +361,8 @@ impl Sandbox {
     /// Runs `command` to completion and captures its output.
     pub fn run(&self, command: impl Into<String>) -> Result<RunOutput> {
         let request = self.request(command)?;
-        self.announce(&request);
+        // The bar (if any) is cleared when the run ends.
+        let _starting = self.announce(&request);
         let result = v1::run(request, Default::default()).map_err(|e| self.mxc_error(e))?;
         match result.outcome {
             WaitResult::Exited(exit_code) => {
@@ -328,10 +377,11 @@ impl Sandbox {
     /// Drain stdout/stderr promptly: MXC's output queues are bounded.
     pub fn spawn(&self, command: impl Into<String>) -> Result<MxcProcess> {
         let request = self.request(command)?;
-        self.announce(&request);
-        let since = std::time::Instant::now();
+        let starting = self.announce(&request);
         let process = v1::spawn(request, Default::default()).map_err(|e| self.mxc_error(e))?;
-        self.started(since);
+        if let Some(starting) = starting {
+            starting.started();
+        }
         Ok(process)
     }
 

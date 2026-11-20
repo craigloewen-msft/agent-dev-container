@@ -44,6 +44,7 @@ mod error;
 mod git;
 mod interactive;
 mod paths;
+mod progress;
 mod sandbox;
 mod shim;
 

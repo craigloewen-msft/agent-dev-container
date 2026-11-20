@@ -142,7 +142,9 @@ impl Agents {
         self
     }
 
-    /// Where progress messages and warnings go (default: stderr).
+    /// Where progress messages and warnings go (default: stderr). Progress bars for the
+    /// slow steps (exporting and importing an image) are drawn on stderr directly, and only
+    /// when it's a terminal.
     pub fn on_message(mut self, f: impl Fn(&str) + Send + Sync + 'static) -> Self {
         self.messages = Messages::new(f);
         self
@@ -616,14 +618,15 @@ impl Session {
         let container = self.agent.as_ref().map(|a| a.info.container.as_str());
         let image = self.dev_container.image();
         let start = match container {
-            None => format!("starting a temporary container from {image} (MXC imports the image first if needed)"),
+            None => format!("starting a temporary container from {image}"),
             Some(container) if self.is_new() => format!(
-                "creating container {container} from {image}: MXC imports the image into its new store first, \
+                "creating container {container}: MXC imports image {image} into its new store first, \
                  which can take a minute"
             ),
             Some(container) => format!("starting container {container}"),
         };
-        Ok(self.dev_container.sandbox(cwd, container)?.progress(self.agents.messages.clone(), start))
+        let new_store = container.is_some() && self.is_new();
+        Ok(self.dev_container.sandbox(cwd, container)?.progress(self.agents.messages.clone(), start, new_store))
     }
 
     /// What the container runs.

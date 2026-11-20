@@ -10,6 +10,7 @@
 
 use super::config::Config;
 use super::Messages;
+use crate::progress::{file_size, Bar};
 use crate::{Error, Result};
 use devcontainer_spec::{Feature, FeatureSource, ImageMetadata, Merged, OciReference};
 use serde::{Deserialize, Serialize};
@@ -153,7 +154,13 @@ pub(crate) fn image(
     let partial = images.join(format!("{id}.{}.partial", std::process::id()));
     let mut save = wslc();
     save.args(["save", "-o"]).arg(&partial).arg(&tag);
-    if let Err(e) = run(&mut save, "exporting the dev container image") {
+    let bar = {
+        let partial = partial.clone();
+        Bar::start(built.size, 0, move || file_size(&partial))
+    };
+    let saved = run(&mut save, "exporting the dev container image");
+    drop(bar);
+    if let Err(e) = saved {
         let _ = std::fs::remove_file(&partial);
         return Err(e);
     }
@@ -166,7 +173,7 @@ pub(crate) fn image(
     let image = Image { tag, tar, env: built.env, user: users.remote, merged };
     let text = serde_json::to_string_pretty(&image).expect("images serialize");
     std::fs::write(&sidecar, text).map_err(|e| Error::io(format!("writing {}", sidecar.display()), e))?;
-    let bytes = std::fs::metadata(&image.tar).map_or(0, |m| m.len());
+    let bytes = file_size(&image.tar);
     messages.info(&format!(
         "image {}: exported {} in {}",
         image.tag,
@@ -228,6 +235,8 @@ struct Inspected {
     user: Option<String>,
     env: Vec<(String, String)>,
     metadata: Vec<ImageMetadata>,
+    /// About the size of its `wslc save` tar.
+    size: u64,
 }
 
 /// `wslc image inspect`: the image's id, user, environment and dev container metadata
@@ -260,6 +269,7 @@ fn inspect(image: &str) -> Result<Inspected> {
         user: info["Config"]["User"].as_str().map(str::to_string),
         env,
         metadata,
+        size: info["Size"].as_u64().unwrap_or_default(),
     })
 }
 
