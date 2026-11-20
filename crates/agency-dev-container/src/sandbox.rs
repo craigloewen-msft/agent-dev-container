@@ -174,7 +174,7 @@ impl Sandbox {
     }
 
     /// Sets environment variable `key` in the container, over the image's `ENV` and
-    /// hannibal's own variables. Host environment variables are never passed through.
+    /// agency-dev-container's own variables. Host environment variables are never passed through.
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
         self
@@ -208,7 +208,7 @@ impl Sandbox {
 
     /// Builds the MXC request that runs `command` (a POSIX `sh -c` command line, started by
     /// the PTY shim), with the configured shares and working directory, also sharing
-    /// `extra_rw` (normalized host paths) read-write and hannibal's PTY-shim directory
+    /// `extra_rw` (normalized host paths) read-write and agency-dev-container's PTY-shim directory
     /// read-only.
     pub(crate) fn build_request(&self, command: impl Into<String>, extra_rw: &[String]) -> Result<ContainerRequest> {
         if self.image.trim().is_empty() {

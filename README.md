@@ -1,4 +1,4 @@
-# hannibal
+# agency-dev-container
 
 Runs AI agent CLIs on Windows inside **WSL containers (WSLC)** through **MXC**, with a real
 interactive terminal. Each folder gets an **agent dev container**: a container that's kept
@@ -6,22 +6,22 @@ between runs, built from the folder's standard `devcontainer.json`.
 
 ```powershell
 cd C:\src\my-project
-hannibal claude                        # Claude Code in this folder's agent dev container
-hannibal claude --rebuild              # recreate it from the definition
-hannibal claude --config ..\other.json # use another definition
-hannibal claude --agent dev            # a named one (created if new)
-hannibal claude --temporary            # a fresh container, deleted afterwards
-hannibal claude --shell                # bash instead of claude
-hannibal claude -- --help              # everything after hannibal's options goes to claude
-hannibal --list-agents
-hannibal --delete-agent [dev]          # this folder's, or a named one
+agency-dev-container claude                        # Claude Code in this folder's agent dev container
+agency-dev-container claude --rebuild              # recreate it from the definition
+agency-dev-container claude --config ..\other.json # use another definition
+agency-dev-container claude --agent dev            # a named one (created if new)
+agency-dev-container claude --temporary            # a fresh container, deleted afterwards
+agency-dev-container claude --shell                # bash instead of claude
+agency-dev-container claude -- --help              # everything after agency-dev-container's options goes to claude
+agency-dev-container --list-agents
+agency-dev-container --delete-agent [dev]          # this folder's, or a named one
 ```
 
 ## Supported agents
 
 | Command | Agent | Docs |
 |---|---|---|
-| `hannibal claude` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | [docs/agents/claude.md](docs/agents/claude.md) |
+| `agency-dev-container claude` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | [docs/agents/claude.md](docs/agents/claude.md) |
 
 More can be added: see [docs/adding-agents.md](docs/adding-agents.md).
 
@@ -42,12 +42,12 @@ Requirements: Windows 11 with **WSL ≥ 3.0.5** (`wsl --update`), Rust ≥ 1.93 
 `Cargo.toml` points at it).
 
 ```powershell
-cargo install --path crates\hannibal
+cargo install --path crates\agency-dev-container
 Copy-Item target\release\wslcsdk.dll $env:USERPROFILE\.cargo\bin\
 ```
 
-`hannibal.exe` needs `wslcsdk.dll` next to it (the build stages it into `target\<profile>\`).
+`agency-dev-container.exe` needs `wslcsdk.dll` next to it (the build stages it into `target\<profile>\`).
 Images are built on first run.
 
 [`crates/devcontainer-spec`](crates/devcontainer-spec) is a standalone `devcontainer.json` and
-Features library, usable without hannibal.
+Features library, usable without agency-dev-container.

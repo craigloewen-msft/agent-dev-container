@@ -75,7 +75,7 @@ impl Config {
             }));
         }
         if spec.initialize_command.is_some() {
-            warn("initializeCommand is not run (hannibal never runs definition commands on Windows)".into());
+            warn("initializeCommand is not run (agency-dev-container never runs definition commands on Windows)".into());
         }
         if let Some(folder) = spec.workspace_folder.as_deref().filter(|f| f.trim_end_matches('/') != container_workspace) {
             warn(format!("workspaceFolder {folder} is ignored: the workspace is always at {container_workspace}"));
@@ -118,7 +118,7 @@ impl Config {
         &self.workspace
     }
 
-    /// What in the definition hannibal ignores or changes.
+    /// What in the definition agency-dev-container ignores or changes.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }

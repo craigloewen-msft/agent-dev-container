@@ -1,4 +1,4 @@
-//! Claude Code: `hannibal claude`.
+//! Claude Code: `agency-dev-container claude`.
 
 use super::Supported;
 use crate::{log, HostConfig, Sandbox};

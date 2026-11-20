@@ -23,14 +23,14 @@ use std::sync::Arc;
 
 /// Set in every dev container to the container path of its definition, so the agent can
 /// find (and propose changes to) its own environment.
-pub const CONFIG_ENV: &str = "HANNIBAL_DEVCONTAINER_CONFIG";
+pub const CONFIG_ENV: &str = "AGENCY_DEV_CONTAINER_CONFIG";
 
 /// Where a container records that its create commands ran.
-const CREATED_MARKER: &str = "$HOME/.local/state/hannibal/devcontainer-created";
+const CREATED_MARKER: &str = "$HOME/.local/state/agency-dev-container/devcontainer-created";
 
-/// `%LOCALAPPDATA%\hannibal`.
+/// `%LOCALAPPDATA%\agency-dev-container`.
 pub(crate) fn data_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("hannibal")
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("agency-dev-container")
 }
 
 /// Where progress messages go.
@@ -135,7 +135,7 @@ pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContai
 }
 
 impl DevContainer {
-    /// The image it runs (`hannibal-devcontainer:<id>`).
+    /// The image it runs (`agency-dev-container:<id>`).
     pub fn image(&self) -> &str {
         &self.image
     }

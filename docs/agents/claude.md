@@ -1,6 +1,6 @@
 # Claude Code
 
-`hannibal claude [options] [-- claude args]` runs
+`agency-dev-container claude [options] [-- claude args]` runs
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) in the folder's
 [agent dev container](../devcontainers.md). `--shell` runs `bash` instead.
 
@@ -40,7 +40,7 @@ Known issues:
 ## Updates
 
 Claude Code comes from the definition, like any other tool: the
-[template](../../crates/hannibal/src/supported/claude.devcontainer.json) is the
+[template](../../crates/agency-dev-container/src/supported/claude.devcontainer.json) is the
 `mcr.microsoft.com/devcontainers/base:ubuntu` image, as user `vscode`, with the
 [`claude-code` feature](https://github.com/craigloewen-msft/devcontainer-features/tree/main/src/claude-code),
 which installs `@anthropic-ai/claude-code` with npm (and Node 22 if the image has none).

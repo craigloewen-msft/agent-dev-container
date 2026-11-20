@@ -1,5 +1,5 @@
 [package]
-name = "hannibal"
+name = "agency-dev-container"
 description = "Run AI agent CLIs (like Claude Code) in WSL dev containers through MXC, with a real interactive terminal."
 version.workspace = true
 edition.workspace = true
@@ -10,7 +10,7 @@ readme = "../../README.md"
 
 [dependencies]
 devcontainer-spec.workspace = true
-hannibal-protocol.workspace = true
+agency-dev-container-protocol.workspace = true
 mxc-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true

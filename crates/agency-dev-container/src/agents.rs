@@ -4,10 +4,10 @@
 //! [`Agents::up`] finds the workspace of the current folder and its definition (creating
 //! one from the supported agent's template if there's none), builds it, and opens the
 //! workspace's agent dev container for that supported agent: agent `dev` runs in the
-//! container `hannibal-dev`, created by its first run and kept (stopped) afterwards with
+//! container `agency-dev-container-dev`, created by its first run and kept (stopped) afterwards with
 //! everything installed in it. When the definition changes, `up` shows what changed and
 //! asks to recreate the container. Each agent's supported agent, folder, definition and
-//! built dev container are recorded in `%LOCALAPPDATA%\hannibal\agents\<name>.json`; MXC
+//! built dev container are recorded in `%LOCALAPPDATA%\agency-dev-container\agents\<name>.json`; MXC
 //! keeps the container itself.
 
 use crate::containers::{list_containers, remove_container, Container};
@@ -20,8 +20,8 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Containers are named `hannibal-<agent name>`, images `hannibal-devcontainer:<id>`.
-const PREFIX: &str = "hannibal";
+/// Containers are named `agency-dev-container-<agent name>`, images `agency-dev-container:<id>`.
+const PREFIX: &str = "agency-dev-container";
 /// WSLC container names are at most 63 characters.
 const MAX_CONTAINER_NAME_LEN: usize = 63;
 const MAX_NAME_LEN: usize = MAX_CONTAINER_NAME_LEN - PREFIX.len() - 1;
@@ -35,7 +35,7 @@ pub enum AgentStatus {
     Running,
     /// It has a container, which is stopped.
     Stopped,
-    /// Its container doesn't exist (yet, or it was removed outside hannibal); the next run
+    /// Its container doesn't exist (yet, or it was removed outside agency-dev-container); the next run
     /// creates it.
     NoContainer,
 }
@@ -216,7 +216,7 @@ impl Agents {
                     let record = self.read_record(name)?;
                     if let Some(record) = record.as_ref().filter(|r| r.kind != kind.name) {
                         return Err(Error::Agent(format!(
-                            "agent '{name}' runs {0}; use hannibal {0} --agent {name}",
+                            "agent '{name}' runs {0}; use agency-dev-container {0} --agent {name}",
                             record.kind
                         )));
                     }
@@ -259,7 +259,7 @@ impl Agents {
         let dev_container = devcontainer::build(
             &config,
             &BuildOptions {
-                image_name: &format!("{PREFIX}-devcontainer"),
+                image_name: PREFIX,
                 rebuild: args.rebuild,
                 messages: &self.messages,
             },
@@ -288,7 +288,7 @@ impl Agents {
         if record.is_none() && has_container {
             return Err(Error::Agent(format!(
                 "a container named '{container}' already exists, but it isn't an agent; \
-                 delete it with hannibal --delete-agent {name}"
+                 delete it with agency-dev-container --delete-agent {name}"
             )));
         }
         let mut use_new = true;
@@ -392,7 +392,7 @@ impl Agents {
                 last_used_at: None,
                 disk_bytes: 0,
             },
-            None => return Err(Error::Agent(format!("there is no agent '{name}' (see hannibal --list-agents)"))),
+            None => return Err(Error::Agent(format!("there is no agent '{name}' (see agency-dev-container --list-agents)"))),
         };
         if has_container {
             remove_container(&container)?;
@@ -620,7 +620,7 @@ impl Drop for Lock {
     }
 }
 
-/// Which agent dev container a run uses: the options of `hannibal <agent>`.
+/// Which agent dev container a run uses: the options of `agency-dev-container <agent>`.
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct AgentArgs {
     /// Run in agent dev container NAME (created for the current workspace if it doesn't exist)

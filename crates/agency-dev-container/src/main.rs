@@ -1,13 +1,13 @@
-//! # hannibal
+//! # agency-dev-container
 //!
 //! Runs AI agent CLIs (the [supported] agents, e.g. Claude Code) interactively in **agent
 //! dev containers**: WSL containers, run through MXC, built from the workspace's
 //! `devcontainer.json` and kept between runs.
 //!
 //! ```text
-//! hannibal <agent> [--agent <name> | --temporary] [--config <file>] [--rebuild] [--shell] [arguments...]
-//! hannibal --list-agents
-//! hannibal --delete-agent [<name>]
+//! agency-dev-container <agent> [--agent <name> | --temporary] [--config <file>] [--rebuild] [--shell] [arguments...]
+//! agency-dev-container --list-agents
+//! agency-dev-container --delete-agent [<name>]
 //! ```
 //!
 //! [`agents`] finds the workspace (the nearest folder with a `.devcontainer`, else the git
@@ -21,15 +21,15 @@
 //! [`Sandbox`] runs a container through `mxc_sdk`'s WSLC backend with full network access,
 //! sharing only the workspace, the definition's mounts and paths in the arguments, at their
 //! WSL location ([`paths::container_path`]: `C:\src\app` → `/mnt/c/src/app`). WSLC has no
-//! TTY yet, so [`Sandbox::run_interactive`] starts the agent under `hannibal-pty-shim`, a
+//! TTY yet, so [`Sandbox::run_interactive`] starts the agent under `agency-dev-container-pty-shim`, a
 //! static Linux binary embedded in this executable by `build.rs` and mounted read-only
 //! into the container; it allocates a pseudo-terminal and talks to the host over MXC's
-//! stdio pipes (`hannibal-protocol`), while the host console is switched to raw VT mode.
+//! stdio pipes (`agency-dev-container-protocol`), while the host console is switched to raw VT mode.
 //!
-//! `wslcsdk.dll` (produced by the `mxc-sdk` build) must ship next to `hannibal.exe`.
+//! `wslcsdk.dll` (produced by the `mxc-sdk` build) must ship next to `agency-dev-container.exe`.
 
 #[cfg(not(windows))]
-compile_error!("hannibal runs on Windows");
+compile_error!("agency-dev-container runs on Windows");
 
 mod agents;
 mod config;
@@ -62,8 +62,8 @@ use supported::Supported;
 /// devcontainer.json and kept between runs.
 #[derive(Debug, Parser)]
 #[command(
-    name = "hannibal",
-    bin_name = "hannibal",
+    name = "agency-dev-container",
+    bin_name = "agency-dev-container",
     version,
     arg_required_else_help = true,
     args_conflicts_with_subcommands = true,
@@ -80,7 +80,7 @@ struct Cli {
     delete_agent: Option<Option<String>>,
 }
 
-/// The options of `hannibal <agent>`.
+/// The options of `agency-dev-container <agent>`.
 #[derive(Debug, Args)]
 struct RunArgs {
     #[command(flatten)]
@@ -98,7 +98,7 @@ fn command() -> clap::Command {
     supported::ALL.iter().fold(Cli::command(), |cli, agent| {
         let run = RunArgs::augment_args(clap::Command::new(agent.name))
             .about(format!("Run {} in this folder's agent dev container", agent.title))
-            .after_help(format!("Use `hannibal {} -- --help` for {}'s own help.", agent.name, agent.program))
+            .after_help(format!("Use `agency-dev-container {} -- --help` for {}'s own help.", agent.name, agent.program))
             .mut_arg("shell", |a| a.help(format!("Run bash instead of {}", agent.program)))
             .mut_arg("args", |a| a.help(format!("Arguments for {} (or bash)", agent.program)));
         cli.subcommand(run)
@@ -143,11 +143,11 @@ fn list() -> anyhow::Result<i32> {
             print!("{table}");
             println!();
             println!(
-                "Running hannibal <agent> in a folder resumes its agent dev container. Run one by name with \
-                 hannibal <agent> --agent <name>, delete one with hannibal --delete-agent <name>."
+                "Running agency-dev-container <agent> in a folder resumes its agent dev container. Run one by name with \
+                 agency-dev-container <agent> --agent <name>, delete one with agency-dev-container --delete-agent <name>."
             );
         }
-        None => println!("No agent dev containers yet. Running hannibal <agent> in a folder creates one for it."),
+        None => println!("No agent dev containers yet. Running agency-dev-container <agent> in a folder creates one for it."),
     }
     Ok(0)
 }

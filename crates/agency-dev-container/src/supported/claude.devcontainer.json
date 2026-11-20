@@ -1,4 +1,4 @@
-// The dev container of this folder's Claude Code agent (created by `hannibal claude`).
+// The dev container of this folder's Claude Code agent (created by `agency-dev-container claude`).
 // It's a standard devcontainer.json (https://containers.dev): VS Code, Codespaces and the
 // devcontainer CLI can use it too. Edit it to change the agent's environment:
 //   - tools: add features (https://containers.dev/features), a postCreateCommand, or
@@ -6,7 +6,7 @@
 //   - folders: add bind mounts, e.g.
 //       "mounts": [ "source=D:\\data,target=/mnt/d/data,type=bind" ]
 //     (the target must be the folder's WSL path).
-// hannibal shows the changes and asks to recreate the container on its next start.
+// agency-dev-container shows the changes and asks to recreate the container on its next start.
 {
   "name": "Claude Code",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",

@@ -1,5 +1,5 @@
-//! Builds `hannibal-pty-shim` as a static Linux binary and embeds it in the executable,
-//! so hannibal can inject it into any container image at run time.
+//! Builds `agency-dev-container-pty-shim` as a static Linux binary and embeds it in the executable,
+//! so agency-dev-container can inject it into any container image at run time.
 
 use std::env;
 use std::path::PathBuf;
@@ -15,13 +15,13 @@ fn main() {
     let target_dir = out_dir.join("pty-shim");
 
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed={}", crates.join("hannibal-pty-shim").display());
-    println!("cargo:rerun-if-changed={}", crates.join("hannibal-protocol").display());
+    println!("cargo:rerun-if-changed={}", crates.join("agency-dev-container-pty-shim").display());
+    println!("cargo:rerun-if-changed={}", crates.join("agency-dev-container-protocol").display());
 
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = Command::new(cargo)
         .args(["build", "--release", "--target", &target, "--manifest-path"])
-        .arg(crates.join("hannibal-pty-shim").join("Cargo.toml"))
+        .arg(crates.join("agency-dev-container-pty-shim").join("Cargo.toml"))
         .arg("--target-dir")
         .arg(&target_dir)
         // rust-lld links static musl binaries without a Linux toolchain.
@@ -32,11 +32,11 @@ fn main() {
         .env_remove("CARGO_BUILD_TARGET")
         .env_remove("CARGO_TARGET_DIR")
         .status()
-        .expect("failed to run cargo to build hannibal-pty-shim");
+        .expect("failed to run cargo to build agency-dev-container-pty-shim");
     if !status.success() {
-        panic!("building hannibal-pty-shim failed (is the target installed? `rustup target add {target}`)");
+        panic!("building agency-dev-container-pty-shim failed (is the target installed? `rustup target add {target}`)");
     }
 
-    let shim = target_dir.join(&target).join("release").join("hannibal-pty-shim");
-    println!("cargo:rustc-env=HANNIBAL_PTY_SHIM={}", shim.display());
+    let shim = target_dir.join(&target).join("release").join("agency-dev-container-pty-shim");
+    println!("cargo:rustc-env=AGENCY_DEV_CONTAINER_PTY_SHIM={}", shim.display());
 }

@@ -1,14 +1,14 @@
-//! The agents hannibal can run. Each is a subcommand, `hannibal <name>`; add one by
+//! The agents agency-dev-container can run. Each is a subcommand, `agency-dev-container <name>`; add one by
 //! writing a module like [`claude`] and listing it in [`ALL`].
 
 mod claude;
 
 use crate::Sandbox;
 
-/// An agent CLI hannibal runs in agent dev containers.
+/// An agent CLI agency-dev-container runs in agent dev containers.
 #[derive(Debug)]
 pub struct Supported {
-    /// Its subcommand (`hannibal claude`), also recorded with each of its agent dev containers.
+    /// Its subcommand (`agency-dev-container claude`), also recorded with each of its agent dev containers.
     pub name: &'static str,
     /// What it is, for messages and help: "Claude Code".
     pub title: &'static str,

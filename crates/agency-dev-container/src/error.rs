@@ -1,4 +1,4 @@
-/// Errors in hannibal.
+/// Errors in agency-dev-container.
 ///
 /// Each message includes its underlying cause, so it is complete on its own; no
 /// `source()` is exposed, which keeps `anyhow`'s `{:#}` from repeating it.

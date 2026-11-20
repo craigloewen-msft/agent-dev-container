@@ -4,7 +4,7 @@ use crate::console::Terminal;
 use crate::paths;
 use crate::shim;
 use crate::{Error, Result, Sandbox};
-use hannibal_protocol::{data_frames, Frame};
+use agency_dev_container_protocol::{data_frames, Frame};
 use mxc_sdk::v1::WaitResult;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +26,7 @@ impl Sandbox {
     /// and window resizes are forwarded. The console mode is restored afterwards.
     /// Returns the exit code.
     ///
-    /// hannibal mounts its embedded `hannibal-pty-shim` read-only into the container to
+    /// agency-dev-container mounts its embedded `agency-dev-container-pty-shim` read-only into the container to
     /// provide the terminal, so the image needs nothing extra beyond `/bin/sh`.
     /// Windows paths in `argv` are rewritten to container paths and shared.
     /// If stdin is not a console, its bytes are forwarded as-is and its end is

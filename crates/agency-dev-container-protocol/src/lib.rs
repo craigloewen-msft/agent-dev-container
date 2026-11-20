@@ -1,4 +1,4 @@
-//! Wire protocol between the hannibal host and `hannibal-pty-shim`.
+//! Wire protocol between the agency-dev-container host and `agency-dev-container-pty-shim`.
 //!
 //! WSL containers (through MXC) only give a process plain stdin/stdout pipes, so the
 //! host multiplexes keyboard input and terminal-size changes onto the shim's stdin as

@@ -21,14 +21,14 @@ pub enum Access {
 ///
 /// Relative paths are resolved against the current directory, and existing paths are
 /// resolved to their real location (symlinks, junctions and letter case), matching how
-/// hannibal mounts them. The path doesn't need to exist. Only paths on a drive letter can
+/// agency-dev-container mounts them. The path doesn't need to exist. Only paths on a drive letter can
 /// be shared, so UNC paths are an error.
 pub fn container_path(path: impl AsRef<Path>) -> Result<String> {
     let host = host_path(path.as_ref())?;
     Ok(drive_to_mnt(&host).expect("host_path only returns drive paths"))
 }
 
-/// The normalized host spelling hannibal mounts `path` under: absolute, resolved to the
+/// The normalized host spelling agency-dev-container mounts `path` under: absolute, resolved to the
 /// real location when it exists, without a `\\?\` prefix, and on a drive letter.
 pub(crate) fn host_path(path: &Path) -> Result<String> {
     let absolute = std::path::absolute(path).map_err(|e| Error::io(format!("resolving {}", path.display()), e))?;

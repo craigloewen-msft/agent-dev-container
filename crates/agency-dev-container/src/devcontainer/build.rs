@@ -4,7 +4,7 @@
 //! tagged by the Dockerfile's content). The features are then installed on top of it with
 //! the build [`devcontainer_spec::write_features_build`] generates, ending with
 //! `USER <remoteUser>`. The result is tagged by the content of that build (base image id,
-//! generated Dockerfile and feature files), saved to `%LOCALAPPDATA%\hannibal\images\<id>.tar`
+//! generated Dockerfile and feature files), saved to `%LOCALAPPDATA%\agency-dev-container\images\<id>.tar`
 //! for MXC to import, and reused until any of that changes. A tag is never reused for
 //! different content, because MXC never re-imports a tag it already has.
 
@@ -68,7 +68,7 @@ pub(crate) fn features(config: &Config, refresh: bool, messages: &Messages) -> R
     Ok(devcontainer_spec::install_order(features, &config.spec.override_feature_install_order))
 }
 
-/// The folder feature `reference` is cached in (`%LOCALAPPDATA%\hannibal\features`),
+/// The folder feature `reference` is cached in (`%LOCALAPPDATA%\agency-dev-container\features`),
 /// fetching it first if it isn't cached yet or `refresh` is set.
 fn fetch(reference: &OciReference, written: &str, refresh: bool, messages: &Messages) -> Result<PathBuf> {
     let safe: String =

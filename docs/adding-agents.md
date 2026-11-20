@@ -1,19 +1,19 @@
 # Adding an agent
 
-Each agent hannibal can run is a `Supported` entry in
-[`crates/hannibal/src/supported/`](../crates/hannibal/src/supported), and becomes the
-subcommand `hannibal <name>` with the shared options (`--agent`, `--config`, `--rebuild`,
+Each agent agency-dev-container can run is a `Supported` entry in
+[`crates/agency-dev-container/src/supported/`](../crates/agency-dev-container/src/supported), and becomes the
+subcommand `agency-dev-container <name>` with the shared options (`--agent`, `--config`, `--rebuild`,
 `--temporary`, `--shell`). `--list-agents` and `--delete-agent` cover every agent.
 
 1. Add a template, `supported/<name>.devcontainer.json`: the `devcontainer.json` written to
    workspaces without one. It must install the agent's CLI, ideally with a feature that
    installs it for `remoteUser` so the CLI can update itself.
 2. Add `supported/<name>.rs` with a `Supported` const (see
-   [`claude.rs`](../crates/hannibal/src/supported/claude.rs)):
+   [`claude.rs`](../crates/agency-dev-container/src/supported/claude.rs)):
 
    ```rust
    pub const COPILOT: Supported = Supported {
-       name: "copilot",                 // hannibal copilot
+       name: "copilot",                 // agency-dev-container copilot
        title: "GitHub Copilot CLI",     // for help and messages
        program: "copilot",              // what runs in the container
        template: include_str!("copilot.devcontainer.json"),
@@ -24,7 +24,7 @@ subcommand `hannibal <name>` with the shared options (`--agent`, `--config`, `--
    ```
 
 3. Add `mod <name>;` and the const to `ALL` in
-   [`supported/mod.rs`](../crates/hannibal/src/supported/mod.rs), and a row to the
+   [`supported/mod.rs`](../crates/agency-dev-container/src/supported/mod.rs), and a row to the
    README's table.
 
 ## Sharing the agent's config
@@ -54,6 +54,6 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
 ## The hint
 
 `add_hint` gets a short text telling the agent it runs in a dev container, where its
-definition is (`$HANNIBAL_DEVCONTAINER_CONFIG`) and that editing it gets it tools or
+definition is (`$AGENCY_DEV_CONTAINER_CONFIG`) and that editing it gets it tools or
 folders. Pass it the agent's way (Claude uses `--append-system-prompt`), or return `args`
 unchanged when the arguments are a subcommand that doesn't take it.

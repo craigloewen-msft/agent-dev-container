@@ -1,29 +1,29 @@
 # How it works
 
 ```
-hannibal.exe ──> mxc-sdk [wslc] ──> wslcsdk.dll ──> WSLC utility VM
+agency-dev-container.exe ──> mxc-sdk [wslc] ──> wslcsdk.dll ──> WSLC utility VM
      │                                                   │
  Windows console (raw VT)                    container (an agent dev container, or a temporary one)
-     ⇅ framed stdin / raw stdout over MXC pipes  ⇄  hannibal-pty-shim ── openpty ── agent
+     ⇅ framed stdin / raw stdout over MXC pipes  ⇄  agency-dev-container-pty-shim ── openpty ── agent
 ```
 
-WSLC has no TTY API yet, so the agent runs under `hannibal-pty-shim`, a static Linux binary.
-`build.rs` compiles it for `x86_64-unknown-linux-musl` and embeds it in `hannibal.exe`. At
-run time hannibal writes it to `%LOCALAPPDATA%\hannibal\pty-shim\hannibal-pty-shim-<hash>`,
+WSLC has no TTY API yet, so the agent runs under `agency-dev-container-pty-shim`, a static Linux binary.
+`build.rs` compiles it for `x86_64-unknown-linux-musl` and embeds it in `agency-dev-container.exe`. At
+run time agency-dev-container writes it to `%LOCALAPPDATA%\agency-dev-container\pty-shim\agency-dev-container-pty-shim-<hash>`,
 mounts that folder read-only and starts the agent through it. Images need nothing special,
 just `/bin/sh`. The shim runs the agent on a pseudo-terminal and uses a small framing
 protocol over MXC's stdin and stdout pipes: `DATA`, `RESIZE{cols,rows}` and `EOF`.
 
 | Crate | What it is |
 |---|---|
-| `crates/hannibal` | The app: CLI (`main.rs`), supported agents (`supported/`), agent dev containers (`agents.rs`, `devcontainer/`), sandbox and terminal |
+| `crates/agency-dev-container` | The app: CLI (`main.rs`), supported agents (`supported/`), agent dev containers (`agents.rs`, `devcontainer/`), sandbox and terminal |
 | `crates/devcontainer-spec` | `devcontainer.json` and Features: parsing, ordering, merging, feature build (engine-independent) |
-| `crates/hannibal-protocol` | Framing codec shared by the host and the shim |
-| `crates/hannibal-pty-shim` | In-container PTY helper, built and embedded by `crates/hannibal/build.rs` |
+| `crates/agency-dev-container-protocol` | Framing codec shared by the host and the shim |
+| `crates/agency-dev-container-pty-shim` | In-container PTY helper, built and embedded by `crates/agency-dev-container/build.rs` |
 
 ## Host folders
 
-Everything is under `%LOCALAPPDATA%\hannibal\`:
+Everything is under `%LOCALAPPDATA%\agency-dev-container\`:
 
 | Folder | Contents |
 |---|---|

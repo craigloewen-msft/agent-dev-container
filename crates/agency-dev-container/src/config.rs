@@ -124,7 +124,7 @@ fn relative(rel: &str) -> Result<String> {
 pub(crate) fn link_command(rel: &str, target: &str) -> String {
     format!(
         "l=\"$HOME\"/{rel}; if [ -L \"$l\" ] || [ ! -e \"$l\" ]; then mkdir -p \"${{l%/*}}\" && ln -sfn {target} \"$l\"; \
-         else echo \"hannibal: $l already exists in the container, so it doesn't use the shared {target}\" >&2; fi; ",
+         else echo \"agency-dev-container: $l already exists in the container, so it doesn't use the shared {target}\" >&2; fi; ",
         rel = quote(rel),
         target = quote(target),
     )

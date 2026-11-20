@@ -1,6 +1,6 @@
 # Agent dev containers
 
-`hannibal <agent>` runs the agent in an **agent dev container** unless you ask for
+`agency-dev-container <agent>` runs the agent in an **agent dev container** unless you ask for
 `--temporary`: a container that's kept between runs, built from the workspace's dev
 container definition (`devcontainer.json`, the format VS Code, Codespaces and the
 `devcontainer` CLI use). The definition is the source of truth: tools come from its image,
@@ -16,9 +16,9 @@ it, reused while the definition doesn't change and recreated (after asking) when
 | `--config <file>` | Use this definition (remembered by the agent) |
 | `--rebuild` | Recreate the container from the definition, pulling the base image and features again |
 | `--temporary` | A fresh container from the definition, deleted when the agent exits |
-| `--shell` | Runs `bash` instead of the agent, e.g. `hannibal claude --shell -c "sudo apt-get install -y jq"` |
-| `hannibal --list-agents` | Every agent dev container: agent, status, folder, definition, times and disk size |
-| `hannibal --delete-agent [<name>]` | Deletes the container (this workspace's by default), not the folder or definition |
+| `--shell` | Runs `bash` instead of the agent, e.g. `agency-dev-container claude --shell -c "sudo apt-get install -y jq"` |
+| `agency-dev-container --list-agents` | Every agent dev container: agent, status, folder, definition, times and disk size |
+| `agency-dev-container --delete-agent [<name>]` | Deletes the container (this workspace's by default), not the folder or definition |
 
 ## What a run does
 
@@ -31,13 +31,13 @@ it, reused while the definition doesn't change and recreated (after asking) when
    else the agent's template written to `.devcontainer\devcontainer.json` (commit it with
    your project).
 4. **Build:** the image (or Dockerfile) plus features with `wslc build`, saved as a tar and
-   cached by content hash in `%LOCALAPPDATA%\hannibal\images\`.
+   cached by content hash in `%LOCALAPPDATA%\agency-dev-container\images\`.
 5. **Compare:** if the container exists and its mounts, image or create commands changed,
    the changes are listed (mounts first) and you're asked `Recreate its container now?
    [Y/n]`. Declining, or running without a terminal, keeps the old container. Environment
    and start commands apply without recreating.
 6. **Run:** the agent starts in cwd when it's inside the workspace, otherwise in the
-   workspace. `HANNIBAL_DEVCONTAINER_CONFIG` holds the definition's container path, and the
+   workspace. `AGENCY_DEV_CONTAINER_CONFIG` holds the definition's container path, and the
    agent is told it may edit it to get tools or folders. If it changed during the run,
    you're asked as above, and the agent continues its conversation in the new container.
 
@@ -73,8 +73,8 @@ crate.
   one runs, another run in the same workspace creates a second one. `--delete-agent`
   refuses a running one.
 * Agent dev containers take disk space (see `--list-agents`). Delete ones you no longer
-  need. Image tars aren't pruned: delete old ones in `%LOCALAPPDATA%\hannibal\images\`.
-* Records are `%LOCALAPPDATA%\hannibal\agents\<name>.json`. Containers are MXC named
-  containers `hannibal-<name>`; images are `hannibal-devcontainer:<hash>`. Features are
-  cached in `%LOCALAPPDATA%\hannibal\features\`.
+  need. Image tars aren't pruned: delete old ones in `%LOCALAPPDATA%\agency-dev-container\images\`.
+* Records are `%LOCALAPPDATA%\agency-dev-container\agents\<name>.json`. Containers are MXC named
+  containers `agency-dev-container-<name>`; images are `agency-dev-container:<hash>`. Features are
+  cached in `%LOCALAPPDATA%\agency-dev-container\features\`.
 * `WSLC_SESSION` picks the wslc session builds run in.

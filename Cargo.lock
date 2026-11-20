@@ -3,6 +3,37 @@
 version = 4
 
 [[package]]
+name = "agency-dev-container"
+version = "0.1.0"
+dependencies = [
+ "agency-dev-container-protocol",
+ "anstream",
+ "anyhow",
+ "clap",
+ "devcontainer-spec",
+ "mxc-sdk",
+ "owo-colors",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "ureq",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "agency-dev-container-protocol"
+version = "0.1.0"
+
+[[package]]
+name = "agency-dev-container-pty-shim"
+version = "0.1.0"
+dependencies = [
+ "agency-dev-container-protocol",
+ "libc",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -432,37 +463,6 @@ dependencies = [
  "libc",
  "r-efi",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "hannibal"
-version = "0.1.0"
-dependencies = [
- "anstream",
- "anyhow",
- "clap",
- "devcontainer-spec",
- "hannibal-protocol",
- "mxc-sdk",
- "owo-colors",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "ureq",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "hannibal-protocol"
-version = "0.1.0"
-
-[[package]]
-name = "hannibal-pty-shim"
-version = "0.1.0"
-dependencies = [
- "hannibal-protocol",
- "libc",
 ]
 
 [[package]]

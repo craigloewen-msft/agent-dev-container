@@ -1,10 +1,10 @@
-//! `hannibal-pty-shim`: runs a command on a pseudo-terminal inside a container.
+//! `agency-dev-container-pty-shim`: runs a command on a pseudo-terminal inside a container.
 //!
 //! ```text
-//! hannibal-pty-shim [--cols N] [--rows N] [--term TERM] -- <command> [args...]
+//! agency-dev-container-pty-shim [--cols N] [--rows N] [--term TERM] -- <command> [args...]
 //! ```
 //!
-//! stdin carries [`hannibal_protocol`] frames (keystrokes, resizes, end of input); if it
+//! stdin carries [`agency_dev_container_protocol`] frames (keystrokes, resizes, end of input); if it
 //! closes without an EOF frame the host is gone and the session is hung up. stdout is the
 //! raw terminal output, and the exit code is the command's (`128 + signal` if it was killed).
 //! Diagnostics go to stderr.
@@ -16,13 +16,13 @@ fn main() {
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
-    eprintln!("hannibal-pty-shim only runs on Linux (inside the container)");
+    eprintln!("agency-dev-container-pty-shim only runs on Linux (inside the container)");
     std::process::exit(127);
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use hannibal_protocol::{read_frame, Frame};
+    use agency_dev_container_protocol::{read_frame, Frame};
     use std::ffi::OsString;
     use std::fs::File;
     use std::io::{self, Read, Write};
@@ -31,7 +31,7 @@ mod linux {
     use std::process::{Command, ExitStatus, Stdio};
 
     const USAGE: &str =
-        "usage: hannibal-pty-shim [--cols N] [--rows N] [--term TERM] -- <command> [args...]";
+        "usage: agency-dev-container-pty-shim [--cols N] [--rows N] [--term TERM] -- <command> [args...]";
 
     struct Args {
         cols: u16,
@@ -71,14 +71,14 @@ mod linux {
         let args = match parse_args() {
             Ok(a) => a,
             Err(e) => {
-                eprintln!("hannibal-pty-shim: {e}\n{USAGE}");
+                eprintln!("agency-dev-container-pty-shim: {e}\n{USAGE}");
                 return 2;
             }
         };
         match run_with(args) {
             Ok(code) => code,
             Err(e) => {
-                eprintln!("hannibal-pty-shim: {e}");
+                eprintln!("agency-dev-container-pty-shim: {e}");
                 1
             }
         }
@@ -108,7 +108,7 @@ mod linux {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("hannibal-pty-shim: cannot start {:?}: {e}", args.command[0]);
+                eprintln!("agency-dev-container-pty-shim: cannot start {:?}: {e}", args.command[0]);
                 return Ok(if e.kind() == io::ErrorKind::NotFound { 127 } else { 126 });
             }
         };
@@ -181,7 +181,7 @@ mod linux {
                     return;
                 }
                 Err(e) => {
-                    eprintln!("hannibal-pty-shim: bad input stream: {e}");
+                    eprintln!("agency-dev-container-pty-shim: bad input stream: {e}");
                     hang_up(session);
                     return;
                 }

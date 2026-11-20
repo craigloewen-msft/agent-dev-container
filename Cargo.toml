@@ -2,9 +2,9 @@
 resolver = "2"
 members = [
     "crates/devcontainer-spec",
-    "crates/hannibal",
-    "crates/hannibal-protocol",
-    "crates/hannibal-pty-shim",
+    "crates/agency-dev-container",
+    "crates/agency-dev-container-protocol",
+    "crates/agency-dev-container-pty-shim",
 ]
 
 [workspace.package]
@@ -16,7 +16,7 @@ rust-version = "1.93"
 
 [workspace.dependencies]
 devcontainer-spec = { path = "crates/devcontainer-spec", version = "0.1.0" }
-hannibal-protocol = { path = "crates/hannibal-protocol", version = "0.1.0" }
+agency-dev-container-protocol = { path = "crates/agency-dev-container-protocol", version = "0.1.0" }
 mxc-sdk = { version = "1.1.0", features = ["wslc"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

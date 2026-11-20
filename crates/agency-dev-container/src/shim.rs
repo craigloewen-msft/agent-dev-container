@@ -1,22 +1,22 @@
-//! The embedded `hannibal-pty-shim` and the command line that starts it in the container.
+//! The embedded `agency-dev-container-pty-shim` and the command line that starts it in the container.
 //!
-//! The shim is a static Linux binary built by `build.rs` and embedded in hannibal.exe. At
-//! run time it is written to `%LOCALAPPDATA%\hannibal\pty-shim\hannibal-pty-shim-<hash>`,
+//! The shim is a static Linux binary built by `build.rs` and embedded in agency-dev-container.exe. At
+//! run time it is written to `%LOCALAPPDATA%\agency-dev-container\pty-shim\agency-dev-container-pty-shim-<hash>`,
 //! the directory is mounted read-only into the container, and the shim is started as the
 //! container's command, so any image gets a real terminal. The directory is the same for
-//! every hannibal version (only the file name changes), so a named container, whose mounts
-//! are fixed when it is created, keeps working after hannibal is upgraded.
+//! every agency-dev-container version (only the file name changes), so a named container, whose mounts
+//! are fixed when it is created, keeps working after agency-dev-container is upgraded.
 
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 
-const SHIM: &[u8] = include_bytes!(env!("HANNIBAL_PTY_SHIM"));
-const SHIM_FILE_PREFIX: &str = "hannibal-pty-shim";
+const SHIM: &[u8] = include_bytes!(env!("AGENCY_DEV_CONTAINER_PTY_SHIM"));
+const SHIM_FILE_PREFIX: &str = "agency-dev-container-pty-shim";
 
 /// The directory the shim is installed in; mounted read-only into containers.
 pub(crate) fn dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("hannibal").join("pty-shim")
+    base.join("agency-dev-container").join("pty-shim")
 }
 
 /// Writes the embedded shim to [`dir`] (once per shim version) and returns its path.
@@ -51,7 +51,7 @@ pub(crate) fn command<S: AsRef<str>>(shim: &Path, argv: &[S], cols: u16, rows: u
     let shim = quote(&crate::paths::container_path(shim)?);
     let argv: Vec<String> = argv.iter().map(|a| quote(a.as_ref())).collect();
     Ok(format!(
-        "s={shim}; if [ ! -x \"$s\" ]; then t=/tmp/.hannibal-pty-shim-$$ && cp \"$s\" \"$t\" && chmod 755 \"$t\" && s=\"$t\"; fi; \
+        "s={shim}; if [ ! -x \"$s\" ]; then t=/tmp/.agency-dev-container-pty-shim-$$ && cp \"$s\" \"$t\" && chmod 755 \"$t\" && s=\"$t\"; fi; \
          exec \"$s\" --cols {cols} --rows {rows} --term {} -- {}",
         quote(term),
         argv.join(" "),
