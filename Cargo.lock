@@ -332,6 +332,8 @@ version = "0.1.0"
 dependencies = [
  "hannibal-protocol",
  "mxc-sdk",
+ "serde",
+ "serde_json",
  "thiserror",
  "windows-sys 0.61.2",
 ]
@@ -606,8 +608,6 @@ dependencies = [
 [[package]]
 name = "mxc-sdk"
 version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6f702443261f9e5d12f607f16f591e99ea3ff6fd886281e041b700cbbb2b5de"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

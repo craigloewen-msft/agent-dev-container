@@ -1,6 +1,7 @@
 //! Interactive sessions: a real terminal inside a WSL container, bridged over MXC pipes.
 
 use crate::console::Terminal;
+use crate::paths;
 use crate::shim;
 use crate::{Error, Result, Sandbox};
 use hannibal_protocol::{data_frames, Frame};
@@ -27,17 +28,25 @@ impl Sandbox {
     ///
     /// hannibal mounts its embedded `hannibal-pty-shim` read-only into the container to
     /// provide the terminal, so the image needs nothing extra beyond `/bin/sh`.
+    /// Windows paths in `argv` are rewritten to container paths and shared, unless
+    /// [`translate_path_args`](Self::translate_path_args) is off.
     /// If stdin is not a console, its bytes are forwarded as-is and its end is
     /// delivered as the terminal's EOF character (like typing `^D`).
     pub fn run_interactive<S: AsRef<str>>(&self, argv: &[S]) -> Result<i32> {
         let terminal = Terminal::detect();
         let (cols, rows) = terminal.size().unwrap_or(DEFAULT_SIZE);
-        let shim_dir = shim::install()?;
-        let command = shim::command(&shim_dir, argv, cols, rows, TERM)?;
-        let request = self.request_with_mount(command, Some(&shim_dir))?;
+        let (argv, arg_mounts) = if self.translates_path_args() {
+            paths::translate_args(argv)?
+        } else {
+            (argv.iter().map(|a| a.as_ref().to_string()).collect(), Vec::new())
+        };
+        let shim = shim::install()?;
+        let command = shim::command(&shim, &argv, cols, rows, TERM)?;
+        let request = self.build_request(command, &arg_mounts, true)?;
         let mut process = mxc_sdk::v1::spawn(request, Default::default())?;
 
-        let missing = |what| Error::io("starting the container", io::Error::other(format!("MXC did not provide {what}")));
+        let missing =
+            |what| Error::io("starting the container", io::Error::other(format!("MXC did not provide {what}")));
         let stdin: SharedStdin = Arc::new(Mutex::new(process.take_stdin().ok_or_else(|| missing("stdin"))?));
         let stdout = process.take_stdout().ok_or_else(|| missing("stdout"))?;
         let stderr = process.take_stderr().ok_or_else(|| missing("stderr"))?;

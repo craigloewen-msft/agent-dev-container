@@ -14,6 +14,10 @@ pub enum Error {
     #[error("invalid sandbox configuration: {0}")]
     Config(String),
 
+    /// An agent operation failed (e.g. the agent doesn't exist or is already running).
+    #[error("{0}")]
+    Agent(String),
+
     /// The container ran past its timeout and was stopped.
     #[error("the container timed out and was stopped")]
     TimedOut,

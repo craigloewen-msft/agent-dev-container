@@ -4,7 +4,14 @@
 //! terminal.
 //!
 //! [`Sandbox`] names an image (and optionally a tar to import it from) and runs it
-//! through [`mxc_sdk`]'s WSLC backend with full network access. WSLC has no TTY yet, so
+//! through [`mxc_sdk`]'s WSLC backend with full network access. Host folders are shared
+//! with [`Sandbox::working_dir`] and [`Sandbox::share`] and appear at their WSL location
+//! ([`container_path`]: `C:\src\app` → `/mnt/c/src/app`); nothing is shared by default.
+//! Each run gets a fresh container unless [`Sandbox::name`] keeps a persistent one
+//! (see [`list_containers`] and [`remove_container`]). [`agents`] builds on that: named,
+//! persistent agent containers per app, each bound to a folder, with list/create/delete
+//! and the matching command-line flags.
+//! WSLC has no TTY yet, so
 //! [`Sandbox::run_interactive`] starts the agent under `hannibal-pty-shim`, a static
 //! Linux binary embedded in this library and mounted read-only into the container
 //! automatically (images need nothing special). The shim allocates a pseudo-terminal and
@@ -16,13 +23,24 @@
 //!
 //! `wslcsdk.dll` (produced by the `mxc-sdk` build) must ship next to the executable.
 
+#[cfg(windows)]
+pub mod agents;
 mod console;
+#[cfg(windows)]
+mod containers;
 mod error;
+mod git;
 mod interactive;
+mod paths;
 mod sandbox;
 mod shim;
 
+#[cfg(windows)]
+pub use agents::{Agent, AgentInfo, AgentSpec, AgentStatus, Agents};
+#[cfg(windows)]
+pub use containers::{list_containers, remove_container, Container, ContainerMount};
 pub use error::{Error, Result};
+pub use paths::{container_path, Access};
 pub use sandbox::{RunOutput, Sandbox};
 
 pub use hannibal_protocol as protocol;
