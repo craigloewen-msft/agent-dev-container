@@ -8,8 +8,8 @@
 //! with [`Sandbox::working_dir`] and [`Sandbox::share`] and appear at their WSL location
 //! ([`container_path`]: `C:\src\app` → `/mnt/c/src/app`); nothing is shared by default.
 //! Each run gets a fresh container. [`agents`] keeps long-lived ones instead: named agent
-//! containers per app, each bound to a folder, with list/create/delete and the matching
-//! command-line flags ([`agents::AgentArgs`], for `clap`).
+//! containers per app, each bound to a folder, with list/create/delete, per-folder lookup
+//! and naming, and the matching command-line flags ([`agents::AgentArgs`], for `clap`).
 //!
 //! [`Sandbox::config`] shares the user's config ([`HostConfig`], e.g. `%USERPROFILE%\.my-agent`)
 //! live and read-write, linked into the container user's home, so sign-ins and settings

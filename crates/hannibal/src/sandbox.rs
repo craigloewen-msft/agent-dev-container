@@ -1,3 +1,4 @@
+use crate::agents::{NEW_AGENT_FLAG, TEMPORARY_FLAG};
 use crate::config::HostConfig;
 use crate::git;
 use crate::paths::{self, Access, MountSet};
@@ -293,7 +294,7 @@ impl Sandbox {
 
     /// Runs `command` to completion and captures its output.
     pub fn run(&self, command: impl Into<String>) -> Result<RunOutput> {
-        let result = v1::run(self.request(command)?, Default::default())?;
+        let result = v1::run(self.request(command)?, Default::default()).map_err(|e| self.mxc_error(e))?;
         match result.outcome {
             WaitResult::Exited(exit_code) => {
                 Ok(RunOutput { exit_code, stdout: result.stdout, stderr: result.stderr, warnings: result.warnings })
@@ -306,7 +307,28 @@ impl Sandbox {
     ///
     /// Drain stdout/stderr promptly: MXC's output queues are bounded.
     pub fn spawn(&self, command: impl Into<String>) -> Result<MxcProcess> {
-        Ok(v1::spawn(self.request(command)?, Default::default())?)
+        v1::spawn(self.request(command)?, Default::default()).map_err(|e| self.mxc_error(e))
+    }
+
+    /// Explains MXC's "created with different settings" for an agent's container in agent
+    /// terms instead of MXC's (whose fix would delete the agent).
+    pub(crate) fn mxc_error(&self, e: v1::Error) -> Error {
+        let message = e.to_string();
+        let (Some(name), Some((_, details))) = (&self.name, message.split_once("was created with different settings:"))
+        else {
+            return e.into();
+        };
+        let differences: Vec<&str> = details
+            .lines()
+            .map(str::trim)
+            .take_while(|l| !l.starts_with("Remove it"))
+            .filter(|l| !l.is_empty())
+            .collect();
+        Error::Agent(format!(
+            "agent container '{name}' was created with different shares ({}). An agent's shares are fixed when \
+             it's created: keep extra folders inside the agent's folder, or use {TEMPORARY_FLAG} or {NEW_AGENT_FLAG} <name>",
+            differences.join("; ")
+        ))
     }
 }
 

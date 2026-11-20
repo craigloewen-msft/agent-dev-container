@@ -35,10 +35,14 @@ pub const NEW_AGENT_FLAG: &str = "--new-agent";
 pub const LIST_AGENTS_FLAG: &str = "--list-agents";
 /// Deletes an agent: `--delete-agent <name>`.
 pub const DELETE_AGENT_FLAG: &str = "--delete-agent";
+/// Runs in a fresh container that's deleted afterwards, not an agent: `--temporary`.
+pub const TEMPORARY_FLAG: &str = "--temporary";
 
 /// WSLC container names are at most 63 characters.
 const MAX_CONTAINER_NAME_LEN: usize = 63;
 const MAX_APP_LEN: usize = 24;
+/// [`Agents::new_name`] keeps names short.
+const MAX_SUGGESTED_NAME_LEN: usize = 20;
 const RECORD_VERSION: u32 = 1;
 
 /// What [`Agents::create`] makes an agent from.
@@ -207,6 +211,50 @@ impl Agents {
             Some(record) => Ok(Some(self.info(name, record, &list_containers()?, false))),
             None => Ok(None),
         }
+    }
+
+    /// The agents working in `folder` (not in a folder above or below it), most recently
+    /// used first.
+    pub fn in_folder(&self, folder: &Path) -> Result<Vec<AgentInfo>> {
+        let folder = paths::host_path(folder)?;
+        let mut agents: Vec<AgentInfo> = self
+            .list()?
+            .into_iter()
+            .filter(|a| a.folder.to_string_lossy().eq_ignore_ascii_case(&folder))
+            .collect();
+        agents.sort_by_key(|a| std::cmp::Reverse(a.last_used_at.unwrap_or(a.created_at)));
+        Ok(agents)
+    }
+
+    /// A short, unused agent name for an agent in `folder`: the folder's name made valid
+    /// (`My Project` → `my-project`), with `-2`, `-3`, … appended if it's taken.
+    pub fn new_name(&self, folder: &Path) -> Result<String> {
+        let folder = PathBuf::from(paths::host_path(folder)?);
+        let mut base = String::new();
+        for c in folder.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default().chars() {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.' {
+                base.push(c);
+            } else if !base.is_empty() && !base.ends_with('-') {
+                base.push('-');
+            }
+        }
+        let base = base.trim_start_matches(['_', '.']);
+        let mut base: String = base.chars().take(MAX_SUGGESTED_NAME_LEN.min(self.max_name_len() - 4)).collect();
+        while base.ends_with(['-', '_', '.']) {
+            base.pop();
+        }
+        if base.is_empty() {
+            base = "agent".into();
+        }
+        let containers = list_containers()?;
+        let taken = |name: &str| {
+            self.record_path(name).exists() || containers.iter().any(|c| c.name == self.container_name(name))
+        };
+        let name = std::iter::once(base.clone())
+            .chain((2..).map(|i| format!("{base}-{i}")))
+            .find(|name| !taken(name))
+            .expect("an unbounded range has a free name");
+        Ok(name)
     }
 
     /// Creates agent `name` from `spec` and opens it. Its container is created by the first
@@ -478,10 +526,15 @@ impl Drop for Agent {
 /// What the agent flags on a command line ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentCommand {
+    /// No agent flag: run the current folder's agent, creating one if there's none free
+    /// (see [`Agents::in_folder`] and [`Agents::new_name`]).
+    Auto,
     /// `--new-agent <name>`: create an agent in the current folder and run it.
     New(String),
     /// `--agent <name>`: run an existing agent.
     Run(String),
+    /// `--temporary`: run in a fresh container that's deleted afterwards.
+    Temporary,
     /// `--list-agents`.
     List,
     /// `--delete-agent <name>`.
@@ -493,12 +546,15 @@ pub enum AgentCommand {
 #[derive(Debug, Clone, Default, clap::Args)]
 #[group(multiple = false)]
 pub struct AgentArgs {
-    /// Create agent NAME (a container that's kept) in the current folder and run it
+    /// Create agent NAME in the current folder and run it
     #[arg(long, value_name = "NAME")]
     pub new_agent: Option<String>,
     /// Run in agent NAME
     #[arg(long, value_name = "NAME")]
     pub agent: Option<String>,
+    /// Run in a fresh container that's deleted afterwards, not an agent
+    #[arg(long)]
+    pub temporary: bool,
     /// List the agents
     #[arg(long)]
     pub list_agents: bool,
@@ -508,18 +564,20 @@ pub struct AgentArgs {
 }
 
 impl AgentArgs {
-    /// What the flags ask for, if any was given.
-    pub fn command(&self) -> Option<AgentCommand> {
+    /// What the flags ask for.
+    pub fn command(&self) -> AgentCommand {
         if let Some(name) = &self.new_agent {
-            Some(AgentCommand::New(name.clone()))
+            AgentCommand::New(name.clone())
         } else if let Some(name) = &self.agent {
-            Some(AgentCommand::Run(name.clone()))
+            AgentCommand::Run(name.clone())
         } else if let Some(name) = &self.delete_agent {
-            Some(AgentCommand::Delete(name.clone()))
+            AgentCommand::Delete(name.clone())
         } else if self.list_agents {
-            Some(AgentCommand::List)
+            AgentCommand::List
+        } else if self.temporary {
+            AgentCommand::Temporary
         } else {
-            None
+            AgentCommand::Auto
         }
     }
 }
