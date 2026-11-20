@@ -18,6 +18,10 @@ pub enum Error {
     #[error("{0}")]
     Agent(String),
 
+    /// Installing or updating a [`Tool`](crate::tools::Tool) failed.
+    #[error("{0}")]
+    Tool(String),
+
     /// The container ran past its timeout and was stopped.
     #[error("the container timed out and was stopped")]
     TimedOut,

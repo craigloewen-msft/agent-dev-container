@@ -59,7 +59,7 @@ pub(crate) fn command<S: AsRef<str>>(shim: &Path, argv: &[S], cols: u16, rows: u
 }
 
 /// Quotes `arg` for a POSIX shell.
-fn quote(arg: &str) -> String {
+pub(crate) fn quote(arg: &str) -> String {
     let safe = !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./=:,+@%".contains(&b));
     if safe {
         arg.to_string()

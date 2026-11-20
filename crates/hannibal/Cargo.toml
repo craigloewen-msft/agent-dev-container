@@ -17,6 +17,9 @@ mxc-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+sha2 = "0.11.1"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+clap = { version = "4.6.9", features = ["derive"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

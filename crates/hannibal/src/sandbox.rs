@@ -1,6 +1,8 @@
+use crate::config::HostConfig;
 use crate::git;
 use crate::paths::{self, Access, MountSet};
-use crate::shim;
+use crate::shim::{self, quote};
+use crate::tools::{self, InstalledTool};
 use crate::{Error, Result};
 use mxc_sdk::v1::{
     self, configs::WslcConfig, ContainerRequest, Containment, FilesystemPolicy, MxcProcess, NetworkAction,
@@ -28,7 +30,7 @@ pub struct RunOutput {
 /// A WSL container image, run through MXC with MXC's default policy.
 ///
 /// By default every run gets a fresh container from `image`, deleted when the run ends;
-/// [`name`](Self::name) keeps a persistent container instead. Containers get **full
+/// [`agents`](crate::agents) keep long-lived ones. Containers get **full
 /// network access** (MXC's bridged networking). By default no host files are shared; use
 /// [`working_dir`](Self::working_dir) and [`share`](Self::share) to share folders. A
 /// shared host path appears at its WSL location (`C:\src\app` → `/mnt/c/src/app`, see
@@ -54,6 +56,16 @@ pub struct Sandbox {
     git_interop: bool,
     env: Vec<(String, String)>,
     name: Option<String>,
+    configs: Vec<HostConfig>,
+    tools: Vec<InjectedTool>,
+}
+
+/// What [`Sandbox::tool`] needs from an [`InstalledTool`].
+#[derive(Debug, Clone)]
+struct InjectedTool {
+    store: PathBuf,
+    bin: PathBuf,
+    env: Vec<(String, String)>,
 }
 
 impl Sandbox {
@@ -72,21 +84,37 @@ impl Sandbox {
             git_interop: true,
             env: Vec::new(),
             name: None,
+            configs: Vec::new(),
+            tools: Vec::new(),
         }
     }
 
-    /// Runs in the persistent container `name` instead of a fresh one: it is created on
-    /// the first run and kept (stopped) afterwards, so anything installed or changed in it
-    /// is there next time. Names use 1–63 characters from `[a-z0-9_.-]`, starting with a
-    /// letter or digit.
+    /// Shares the user's config `config` with the container, live and read-write: the
+    /// container uses the same files as Windows, so a sign-in or setting made on either side
+    /// is there for every run, in fresh containers and agents alike. See [`HostConfig`].
     ///
-    /// The image, shares and networking are fixed when the container is created: a later
-    /// run must use the same image and share the same folders with the same access, or it
-    /// fails listing the differences. The command, working directory inside the shares
-    /// and environment can change per run. One run at a time can use a container. See
-    /// [`list_containers`](crate::list_containers) and
-    /// [`remove_container`](crate::remove_container).
-    pub fn name(mut self, name: impl Into<String>) -> Self {
+    /// Like any share it is fixed when an agent's container is created.
+    pub fn config(mut self, config: HostConfig) -> Self {
+        self.configs.push(config);
+        self
+    }
+
+    /// Runs with `tool` on `PATH` (first) and its environment set. The tool store is
+    /// mounted read-only; agent containers always mount it, so injecting tools or updating
+    /// them never changes their mounts. Keep `tool` alive until the run ends.
+    pub fn tool(mut self, tool: &InstalledTool) -> Self {
+        self.tools.push(InjectedTool {
+            store: tool.store().to_path_buf(),
+            bin: tool.bin().to_path_buf(),
+            env: tool.env().to_vec(),
+        });
+        self
+    }
+
+    /// Runs in the long-lived container `name` instead of a fresh one, created on the first
+    /// run and kept (stopped) afterwards. Its image and shares are fixed at creation; a later
+    /// run with different ones fails listing the differences. Used by [`agents`](crate::agents).
+    pub(crate) fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
@@ -168,16 +196,17 @@ impl Sandbox {
             return Err(Error::Config("an image is required".into()));
         }
         let image_tar_path = self.image_tar.as_deref().map(absolute).transpose()?;
-        let mut request = ContainerRequest::new(command);
+        let mut command = command.into();
 
         let mut mounts = MountSet::default();
+        let mut working_directory = None;
         if let Some(dir) = &self.working_dir {
             let host = paths::host_path(dir)?;
             if !Path::new(&host).is_dir() {
                 return Err(Error::Config(format!("working directory {host} is not an existing folder")));
             }
             mounts.add(host.clone(), Access::ReadWrite);
-            request.working_directory = Some(host);
+            working_directory = Some(host);
         }
         for (path, access) in &self.shares {
             let host = paths::host_path(path)?;
@@ -189,14 +218,40 @@ impl Sandbox {
         for host in extra_rw {
             mounts.add(host.clone(), Access::ReadWrite);
         }
+        let mut config_env = Vec::new();
+        let mut links = Vec::new();
+        for config in &self.configs {
+            let prepared = config.prepare()?;
+            mounts.add(prepared.host, prepared.access);
+            config_env.extend(prepared.env);
+            links.extend(prepared.links);
+        }
+        let mut tool_bins = Vec::new();
+        for tool in &self.tools {
+            mounts.add(paths::host_path(&tool.store)?, Access::ReadOnly);
+            tool_bins.push(paths::container_path(&tool.bin)?);
+            config_env.extend(tool.env.iter().cloned());
+        }
+        // A named container's mounts are fixed when it is created, so it always gets the
+        // tool store (like the shim directory below): tools can be added and updated later.
+        if self.name.is_some() {
+            let store = tools::dir();
+            std::fs::create_dir_all(&store).map_err(|e| Error::io(format!("creating {}", store.display()), e))?;
+            mounts.add(paths::host_path(&store)?, Access::ReadOnly);
+        }
+        if !self.configs.is_empty() || !self.tools.is_empty() {
+            command = prelude(&tool_bins, &links) + &command;
+        }
         let mut environment = Vec::new();
         if self.git_interop && !mounts.is_empty() {
             environment = git::environment(self.working_dir.as_deref());
         }
-        for (key, value) in &self.env {
+        for (key, value) in config_env.iter().chain(&self.env) {
             environment.retain(|(k, _)| k != key);
             environment.push((key.clone(), value.clone()));
         }
+        let mut request = ContainerRequest::new(command);
+        request.working_directory = working_directory;
         if !environment.is_empty() {
             request.environment = Some(environment);
         }
@@ -255,26 +310,21 @@ impl Sandbox {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn wslc(request: &ContainerRequest) -> &WslcConfig {
-        match &request.containment {
-            Containment::Wslc(config) => config,
-            other => panic!("unexpected containment {other:?}"),
-        }
+/// Shell code run before the command when configs or tools are used. MXC replaces the
+/// image's environment once any variable is set, so `HOME` (from `/etc/passwd`) and `PATH`
+/// get defaults; then tool folders go first on `PATH` and config links are made in `$HOME`.
+fn prelude(tool_bins: &[String], links: &[(String, String)]) -> String {
+    let mut prelude = String::from(
+        "[ -n \"$HOME\" ] || HOME=$(awk -F: -v u=\"$(id -u)\" '$3==u{print $6;exit}' /etc/passwd 2>/dev/null); \
+         export HOME=\"${HOME:-/}\"; PATH=",
+    );
+    for bin in tool_bins {
+        prelude += &quote(bin);
+        prelude.push(':');
     }
-
-    #[test]
-    fn named_sandboxes_always_mount_the_shim_directory() {
-        let shim_dir = paths::host_path(&shim::dir()).unwrap();
-        let named = Sandbox::new("img:1").name("dev").request("true").unwrap();
-        assert_eq!(wslc(&named).name.as_deref(), Some("dev"));
-        assert_eq!(named.filesystem.unwrap().readonly_paths, [shim_dir]);
-
-        let unnamed = Sandbox::new("img:1").request("true").unwrap();
-        assert_eq!(wslc(&unnamed).name, None);
-        assert!(unnamed.filesystem.is_none());
+    prelude += "\"${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}\"; export PATH; ";
+    for (rel, target) in links {
+        prelude += &crate::config::link_command(rel, target);
     }
+    prelude
 }

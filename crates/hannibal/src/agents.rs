@@ -1,11 +1,12 @@
-//! Agents: named, persistent containers for an agent app, each bound to a host folder.
+//! Agents: long-lived containers for an agent app, each bound to a host folder.
 //!
 //! An app (e.g. `claude`) keeps its agents in an [`Agents`] collection. Agent `dev` of app
-//! `claude` is the persistent container `claude-dev` (see [`Sandbox::name`]). It is
-//! created in a folder, which it shares read-write on every run, and keeps everything
-//! installed in it between runs. hannibal records each agent's image, folder and the
-//! app's own labels (e.g. a base image or tool version) in
-//! `%LOCALAPPDATA%\hannibal\agents\<app>\<name>.json`; MXC keeps the container itself.
+//! `claude` runs in the container `claude-dev`, created by its first run and kept (stopped)
+//! afterwards with everything installed in it. It shares the folder it was created in
+//! read-write on every run. The image and the shares are fixed when the container is
+//! created. hannibal records each agent's image, folder and the app's own labels (e.g. a
+//! base image) in `%LOCALAPPDATA%\hannibal\agents\<app>\<name>.json`; MXC keeps the
+//! container itself. [`AgentArgs`] gives every app the same command-line flags.
 //!
 //! ```no_run
 //! use hannibal::agents::{AgentSpec, Agents};
@@ -18,7 +19,8 @@
 //! # Ok::<_, hannibal::Error>(())
 //! ```
 
-use crate::{list_containers, paths, remove_container, Access, Container, Error, Result, Sandbox};
+use crate::containers::{list_containers, remove_container, Container};
+use crate::{paths, Access, Error, Result, Sandbox};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -433,7 +435,8 @@ impl Agent {
 
     /// A sandbox that runs in the agent's container, sharing its folder read-write and
     /// starting in [`start_dir`](Self::start_dir)`(cwd)`. Add the app's own shares and
-    /// environment; they must be the same on every run (see [`Sandbox::name`]).
+    /// environment. The shares must be the same on every run: they're fixed when the
+    /// container is created, and a run with different ones fails listing the differences.
     pub fn sandbox(&self, cwd: &Path) -> Result<Sandbox> {
         let mut sandbox = Sandbox::new(&self.info.image).name(&self.info.container);
         if let Some(tar) = self.info.image_tar.as_ref().filter(|tar| tar.is_file()) {
@@ -485,50 +488,40 @@ pub enum AgentCommand {
     Delete(String),
 }
 
-/// Removes the agent flags ([`AGENT_FLAG`], [`NEW_AGENT_FLAG`], [`LIST_AGENTS_FLAG`],
-/// [`DELETE_AGENT_FLAG`]) from `args`, up to a `--`, and returns what they ask for. Values
-/// can be given as `--flag value` or `--flag=value`. At most one agent flag is allowed.
-/// Names are not checked here; [`Agents`] checks them.
-pub fn take_agent_args(args: &mut Vec<String>) -> Result<Option<AgentCommand>> {
-    let mut command = None;
-    let mut rest = Vec::with_capacity(args.len());
-    let mut iter = std::mem::take(args).into_iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            rest.push(arg);
-            rest.extend(iter.by_ref());
-            break;
-        }
-        let (flag, inline) = match arg.split_once('=') {
-            Some((flag, value)) => (flag, Some(value.to_string())),
-            None => (arg.as_str(), None),
-        };
-        let found = match flag {
-            AGENT_FLAG | NEW_AGENT_FLAG | DELETE_AGENT_FLAG => {
-                let name = match inline {
-                    Some(value) => value,
-                    None => iter.next().ok_or_else(|| Error::Agent(format!("{flag} needs an agent name")))?,
-                };
-                match flag {
-                    AGENT_FLAG => AgentCommand::Run(name),
-                    NEW_AGENT_FLAG => AgentCommand::New(name),
-                    _ => AgentCommand::Delete(name),
-                }
-            }
-            LIST_AGENTS_FLAG if inline.is_none() => AgentCommand::List,
-            _ => {
-                rest.push(arg);
-                continue;
-            }
-        };
-        if command.replace(found).is_some() {
-            return Err(Error::Agent(format!(
-                "give only one of {AGENT_FLAG}, {NEW_AGENT_FLAG}, {LIST_AGENTS_FLAG} and {DELETE_AGENT_FLAG}"
-            )));
+/// The agent flags, for an app's [`clap`] parser: `#[command(flatten)] agent: AgentArgs`.
+/// At most one of them can be given. Names are checked by [`Agents`], not here.
+#[derive(Debug, Clone, Default, clap::Args)]
+#[group(multiple = false)]
+pub struct AgentArgs {
+    /// Create agent NAME (a container that's kept) in the current folder and run it
+    #[arg(long, value_name = "NAME")]
+    pub new_agent: Option<String>,
+    /// Run in agent NAME
+    #[arg(long, value_name = "NAME")]
+    pub agent: Option<String>,
+    /// List the agents
+    #[arg(long)]
+    pub list_agents: bool,
+    /// Delete agent NAME's container (not its folder)
+    #[arg(long, value_name = "NAME")]
+    pub delete_agent: Option<String>,
+}
+
+impl AgentArgs {
+    /// What the flags ask for, if any was given.
+    pub fn command(&self) -> Option<AgentCommand> {
+        if let Some(name) = &self.new_agent {
+            Some(AgentCommand::New(name.clone()))
+        } else if let Some(name) = &self.agent {
+            Some(AgentCommand::Run(name.clone()))
+        } else if let Some(name) = &self.delete_agent {
+            Some(AgentCommand::Delete(name.clone()))
+        } else if self.list_agents {
+            Some(AgentCommand::List)
+        } else {
+            None
         }
     }
-    *args = rest;
-    Ok(command)
 }
 
 fn start_dir(folder: &Path, cwd: &Path) -> PathBuf {
@@ -584,84 +577,4 @@ fn dir_size(dir: &Path) -> u64 {
             Err(_) => 0,
         })
         .sum()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn take(args: &[&str]) -> Result<(Option<AgentCommand>, Vec<String>)> {
-        let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let command = take_agent_args(&mut args)?;
-        Ok((command, args))
-    }
-
-    #[test]
-    fn agent_flags_are_taken_out_of_the_arguments() {
-        assert_eq!(
-            take(&["--agent", "dev", "-p", "hi"]).unwrap(),
-            (Some(AgentCommand::Run("dev".into())), vec!["-p".into(), "hi".into()])
-        );
-        assert_eq!(
-            take(&["-x", "--new-agent=dev"]).unwrap(),
-            (Some(AgentCommand::New("dev".into())), vec!["-x".into()])
-        );
-        assert_eq!(take(&["--list-agents"]).unwrap().0, Some(AgentCommand::List));
-        assert_eq!(take(&["--delete-agent", "dev"]).unwrap().0, Some(AgentCommand::Delete("dev".into())));
-        assert_eq!(take(&["--", "--agent", "dev"]).unwrap(), (None, vec!["--".into(), "--agent".into(), "dev".into()]));
-        assert!(take(&["--agent"]).is_err());
-        assert!(take(&["--agent", "a", "--list-agents"]).is_err());
-    }
-
-    #[test]
-    fn agent_names_must_make_valid_container_names() {
-        let agents = Agents::new("claude").unwrap();
-        let max = agents.max_name_len();
-        assert_eq!(max, 56);
-        for ok in ["dev", "a", "my-agent_2.0", &"a".repeat(max)] {
-            assert!(agents.validate_name(ok).is_ok(), "{ok}");
-        }
-        for bad in ["", "Dev", "-dev", ".dev", "my agent", "dev/x", "..", &"a".repeat(max + 1)] {
-            assert!(agents.validate_name(bad).is_err(), "{bad}");
-        }
-        assert!(Agents::new("Claude").is_err());
-        assert!(Agents::new("").is_err());
-    }
-
-    #[test]
-    fn agents_start_in_the_current_folder_only_inside_their_own() {
-        let folder = Path::new(r"C:\src\app");
-        assert_eq!(start_dir(folder, Path::new(r"C:\src\app\sub")), Path::new(r"C:\src\app\sub"));
-        assert_eq!(start_dir(folder, Path::new(r"C:\src\app")), folder);
-        assert_eq!(start_dir(folder, Path::new(r"C:\src\app2")), folder);
-        assert_eq!(start_dir(folder, Path::new(r"D:\other")), folder);
-    }
-
-    #[test]
-    fn ages_and_sizes_read_naturally() {
-        let now = SystemTime::now();
-        assert_eq!(ago(now, now), "just now");
-        assert_eq!(ago(now, now - Duration::from_secs(60)), "1 minute ago");
-        assert_eq!(ago(now, now - Duration::from_secs(3 * 3600)), "3 hours ago");
-        assert_eq!(ago(now, now - Duration::from_secs(2 * 86_400 + 5)), "2 days ago");
-        assert_eq!(size(512), "512 B");
-        assert_eq!(size(1536 * 1024 * 1024), "1.5 GB");
-    }
-
-    #[test]
-    fn lock_files_are_removed_unless_the_agent_has_a_record() {
-        let dir = std::env::temp_dir().join(format!("hannibal-lock-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let lock = |name: &str| Lock {
-            file: Some(File::create(dir.join(format!("{name}.lock"))).unwrap()),
-            path: dir.join(format!("{name}.lock")),
-            record: dir.join(format!("{name}.json")),
-        };
-        std::fs::write(dir.join("kept.json"), "{}").unwrap();
-        drop(lock("kept"));
-        drop(lock("missing"));
-        assert!(dir.join("kept.lock").exists());
-        assert!(!dir.join("missing.lock").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 }

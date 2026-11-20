@@ -7,10 +7,16 @@
 //! through [`mxc_sdk`]'s WSLC backend with full network access. Host folders are shared
 //! with [`Sandbox::working_dir`] and [`Sandbox::share`] and appear at their WSL location
 //! ([`container_path`]: `C:\src\app` → `/mnt/c/src/app`); nothing is shared by default.
-//! Each run gets a fresh container unless [`Sandbox::name`] keeps a persistent one
-//! (see [`list_containers`] and [`remove_container`]). [`agents`] builds on that: named,
-//! persistent agent containers per app, each bound to a folder, with list/create/delete
-//! and the matching command-line flags.
+//! Each run gets a fresh container. [`agents`] keeps long-lived ones instead: named agent
+//! containers per app, each bound to a folder, with list/create/delete and the matching
+//! command-line flags ([`agents::AgentArgs`], for `clap`).
+//!
+//! [`Sandbox::config`] shares the user's config ([`HostConfig`], e.g. `%USERPROFILE%\.my-agent`)
+//! live and read-write, linked into the container user's home, so sign-ins and settings
+//! are the same in every container and on Windows. [`tools`] keeps an agent's CLI installed
+//! and updated on the host and injects it with [`Sandbox::tool`], so images and agents
+//! never run a stale version.
+//!
 //! WSLC has no TTY yet, so
 //! [`Sandbox::run_interactive`] starts the agent under `hannibal-pty-shim`, a static
 //! Linux binary embedded in this library and mounted read-only into the container
@@ -25,6 +31,7 @@
 
 #[cfg(windows)]
 pub mod agents;
+mod config;
 mod console;
 #[cfg(windows)]
 mod containers;
@@ -34,11 +41,11 @@ mod interactive;
 mod paths;
 mod sandbox;
 mod shim;
+pub mod tools;
 
 #[cfg(windows)]
-pub use agents::{Agent, AgentInfo, AgentSpec, AgentStatus, Agents};
-#[cfg(windows)]
-pub use containers::{list_containers, remove_container, Container, ContainerMount};
+pub use agents::{Agent, AgentArgs, AgentInfo, AgentSpec, AgentStatus, Agents};
+pub use config::HostConfig;
 pub use error::{Error, Result};
 pub use paths::{container_path, Access};
 pub use sandbox::{RunOutput, Sandbox};
