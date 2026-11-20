@@ -23,7 +23,6 @@ the container. The container has full network access and no host environment.
 |---|---|
 | Share folders, rewrite Windows paths in arguments, git interop | [docs/sharing.md](docs/sharing.md) |
 | Share the user's Windows config live in every container | [docs/host-config.md](docs/host-config.md) |
-| Keep the agent's CLI on the host, auto-updated and injected | [docs/tools.md](docs/tools.md) |
 | Agent dev containers: long-lived, built from `devcontainer.json`, with shared CLI flags | [docs/devcontainers.md](docs/devcontainers.md) |
 | PTY shim, crates, limitations | [docs/architecture.md](docs/architecture.md) |
 

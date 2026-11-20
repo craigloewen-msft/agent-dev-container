@@ -23,7 +23,6 @@
 
 use crate::containers::{list_containers, remove_container, Container};
 use crate::devcontainer::{self, BuildOptions, Config, DevContainer, Messages};
-use crate::tools::Libc;
 use crate::{paths, Error, Result, Sandbox};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -113,7 +112,6 @@ pub struct Agents {
     app: String,
     dir: PathBuf,
     template: Option<String>,
-    provided: Vec<String>,
     messages: Messages,
 }
 
@@ -133,7 +131,7 @@ impl Agents {
         }
         let dir = devcontainer::data_dir().join("agents").join(&app);
         let messages = Messages::new(|message| eprintln!("{message}"));
-        Ok(Self { app, dir, template: None, provided: Vec::new(), messages })
+        Ok(Self { app, dir, template: None, messages })
     }
 
     /// The definition (JSON with comments) [`up`](Self::up) writes to
@@ -141,14 +139,6 @@ impl Agents {
     /// fails in such a workspace.
     pub fn template(mut self, contents: impl Into<String>) -> Self {
         self.template = Some(contents.into());
-        self
-    }
-
-    /// Feature `id` (e.g. `ghcr.io/devcontainers/features/node`, no version) is provided by
-    /// the app at run time (e.g. as a [tool](crate::tools)), so definitions can list it
-    /// for other dev container tools, and hannibal doesn't install it.
-    pub fn provides_feature(mut self, id: impl Into<String>) -> Self {
-        self.provided.push(id.into());
         self
     }
 
@@ -338,7 +328,6 @@ impl Agents {
             &config,
             &BuildOptions {
                 image_name: &format!("{}-devcontainer", self.app),
-                provided: &self.provided,
                 rebuild: args.rebuild,
                 messages: &self.messages,
             },
@@ -614,16 +603,11 @@ pub struct Session {
 
 impl Session {
     /// A sandbox running the dev container, starting in `cwd` when it's inside the
-    /// workspace and in the workspace otherwise. Add the app's own configs, tools and
-    /// environment; for an agent they must be the same on every run, since its shares are
-    /// fixed when its container is created.
+    /// workspace and in the workspace otherwise. Add the app's own configs and environment;
+    /// for an agent they must be the same on every run, since its shares are fixed when its
+    /// container is created.
     pub fn sandbox(&self, cwd: &Path) -> Result<Sandbox> {
         self.dev_container.sandbox(cwd, self.agent.as_ref().map(|a| a.info.container.as_str()))
-    }
-
-    /// The image's C library, e.g. to pick a [tool](crate::tools) build.
-    pub fn libc(&self) -> Libc {
-        self.dev_container.libc()
     }
 
     /// What the container runs.

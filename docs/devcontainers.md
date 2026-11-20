@@ -19,8 +19,7 @@ struct Cli {
 
 let cli = Cli::parse();
 let agents = Agents::new("my-app")?                       // agent "dev" → container "my-app-dev"
-    .template(include_str!("devcontainer.json"))          // for workspaces without a definition
-    .provides_feature("ghcr.io/me/features/my-agent");    // the app injects this itself
+    .template(include_str!("devcontainer.json"));         // for workspaces without a definition
 let cwd = std::env::current_dir()?;
 match cli.agent.command() {
     AgentCommand::Up => {
@@ -62,7 +61,7 @@ read and edit its own environment.
 | Property | On MXC |
 |---|---|
 | `image`, `build.dockerfile`/`context`/`args`/`target` | `wslc build` |
-| `features` | OCI (`ghcr.io/...`) and local (`./x`) features, installed in `installsAfter`/`dependsOn` order with options as env. Features the app provides are skipped |
+| `features` | OCI (`ghcr.io/...`) and local (`./x`) features, installed in `installsAfter`/`dependsOn` order with options as env |
 | `containerEnv`, `remoteEnv` | Process environment; image metadata (`devcontainer.metadata` label) merges first |
 | `containerUser`, `remoteUser` | The user everything runs as (the image's last `USER`) |
 | `mounts` with `type=bind` | Extra shares: `source` is the Windows path, `target` must be its WSL path (`/mnt/d/...`); `readonly` works |
@@ -83,8 +82,9 @@ crate.
   interactive confirm that lists them.
 * Recreating loses anything installed outside the definition. Project files and
   [host config](host-config.md) are on Windows and are kept.
-* Agents always mount hannibal's PTY-shim folder and [tool store](tools.md) read-only, so
-  tool updates never change their mounts.
+* The agent's own CLI should come from the definition too, typically as a feature (e.g.
+  one that installs it with npm). Installed for `remoteUser`, it can update itself in the
+  container, and a rebuild picks up the latest.
 * One run per agent at a time. `<name>.lock` is held while a `Session` is alive. That's how
   `list` shows "running" and why `delete` refuses it.
 * Records are in `%LOCALAPPDATA%\hannibal\agents\<app>\<name>.json`. Records from before dev

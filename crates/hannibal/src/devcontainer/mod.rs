@@ -14,7 +14,6 @@ pub use config::Config;
 
 use crate::paths::{self, Access};
 use crate::shim::quote;
-use crate::tools::Libc;
 use crate::{Result, Sandbox};
 use devcontainer_spec::LifecycleStage;
 use serde::{Deserialize, Serialize};
@@ -60,8 +59,6 @@ impl std::fmt::Debug for Messages {
 pub(crate) struct BuildOptions<'a> {
     /// Images are tagged `<image_name>:<content id>`.
     pub image_name: &'a str,
-    /// Features the app provides at run time: skipped (ids without a version).
-    pub provided: &'a [String],
     /// Pull the base image and fetch the features again.
     pub rebuild: bool,
     pub messages: &'a Messages,
@@ -80,7 +77,6 @@ struct Command {
 pub struct DevContainer {
     image: String,
     image_tar: PathBuf,
-    libc: Libc,
     user: String,
     /// The image's `ENV`, which MXC drops once any variable is set, so it's set explicitly.
     image_env: Vec<(String, String)>,
@@ -95,7 +91,7 @@ pub struct DevContainer {
 
 /// Builds `config`'s image (or reuses it) and resolves everything else needed to run it.
 pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContainer> {
-    let features = build::features(config, options.provided, options.rebuild, options.messages)?;
+    let features = build::features(config, options.rebuild, options.messages)?;
     let image = build::image(config, &features, options.image_name, options.rebuild, options.messages)?;
     let environment = image.merged.environment(&image.env);
 
@@ -110,7 +106,6 @@ pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContai
     Ok(DevContainer {
         image: image.tag,
         image_tar: image.tar,
-        libc: image.libc,
         user: image.user,
         image_env: environment.image,
         env: environment.env,
@@ -126,11 +121,6 @@ impl DevContainer {
     /// The image it runs (`<app>-devcontainer:<id>`).
     pub fn image(&self) -> &str {
         &self.image
-    }
-
-    /// The image's C library.
-    pub fn libc(&self) -> Libc {
-        self.libc
     }
 
     /// The user commands run as (`remoteUser`).

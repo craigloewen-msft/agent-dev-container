@@ -2,8 +2,7 @@ use crate::agents::{REBUILD_FLAG, TEMPORARY_FLAG};
 use crate::config::HostConfig;
 use crate::git;
 use crate::paths::{self, Access, MountSet};
-use crate::shim::{self, quote};
-use crate::tools::{self, InstalledTool};
+use crate::shim;
 use crate::{Error, Result};
 use mxc_sdk::v1::{
     self, configs::WslcConfig, ContainerRequest, Containment, FilesystemPolicy, MxcProcess, NetworkAction,
@@ -58,17 +57,8 @@ pub struct Sandbox {
     env: Vec<(String, String)>,
     name: Option<String>,
     configs: Vec<HostConfig>,
-    tools: Vec<InjectedTool>,
     image_env: Vec<(String, String)>,
     setup: String,
-}
-
-/// What [`Sandbox::tool`] needs from an [`InstalledTool`].
-#[derive(Debug, Clone)]
-struct InjectedTool {
-    store: PathBuf,
-    bin: PathBuf,
-    env: Vec<(String, String)>,
 }
 
 impl Sandbox {
@@ -88,7 +78,6 @@ impl Sandbox {
             env: Vec::new(),
             name: None,
             configs: Vec::new(),
-            tools: Vec::new(),
             image_env: Vec::new(),
             setup: String::new(),
         }
@@ -101,18 +90,6 @@ impl Sandbox {
     /// Like any share it is fixed when an agent's container is created.
     pub fn config(mut self, config: HostConfig) -> Self {
         self.configs.push(config);
-        self
-    }
-
-    /// Runs with `tool` on `PATH` (first) and its environment set. The tool store is
-    /// mounted read-only; agent containers always mount it, so injecting tools or updating
-    /// them never changes their mounts. Keep `tool` alive until the run ends.
-    pub fn tool(mut self, tool: &InstalledTool) -> Self {
-        self.tools.push(InjectedTool {
-            store: tool.store().to_path_buf(),
-            bin: tool.bin().to_path_buf(),
-            env: tool.env().to_vec(),
-        });
         self
     }
 
@@ -243,21 +220,8 @@ impl Sandbox {
             config_env.extend(prepared.env);
             links.extend(prepared.links);
         }
-        let mut tool_bins = Vec::new();
-        for tool in &self.tools {
-            mounts.add(paths::host_path(&tool.store)?, Access::ReadOnly);
-            tool_bins.push(paths::container_path(&tool.bin)?);
-            config_env.extend(tool.env.iter().cloned());
-        }
-        // A named container's mounts are fixed when it is created, so it always gets the
-        // tool store (like the shim directory below): tools can be added and updated later.
-        if self.name.is_some() {
-            let store = tools::dir();
-            std::fs::create_dir_all(&store).map_err(|e| Error::io(format!("creating {}", store.display()), e))?;
-            mounts.add(paths::host_path(&store)?, Access::ReadOnly);
-        }
-        if !self.configs.is_empty() || !self.tools.is_empty() || !self.setup.is_empty() {
-            command = prelude(&tool_bins, &links) + &self.setup + &command;
+        if !self.configs.is_empty() || !self.setup.is_empty() {
+            command = prelude(&links) + &self.setup + &command;
         }
         let mut git_env = Vec::new();
         if self.git_interop && !mounts.is_empty() {
@@ -350,19 +314,15 @@ impl Sandbox {
     }
 }
 
-/// Shell code run before the command when configs or tools are used. MXC replaces the
+/// Shell code run before the command when configs or setup are used. MXC replaces the
 /// image's environment once any variable is set, so `HOME` (from `/etc/passwd`) and `PATH`
-/// get defaults; then tool folders go first on `PATH` and config links are made in `$HOME`.
-fn prelude(tool_bins: &[String], links: &[(String, String)]) -> String {
+/// get defaults; then config links are made in `$HOME`.
+fn prelude(links: &[(String, String)]) -> String {
     let mut prelude = String::from(
         "[ -n \"$HOME\" ] || HOME=$(awk -F: -v u=\"$(id -u)\" '$3==u{print $6;exit}' /etc/passwd 2>/dev/null); \
-         export HOME=\"${HOME:-/}\"; PATH=",
+         export HOME=\"${HOME:-/}\"; \
+         PATH=\"${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}\"; export PATH; ",
     );
-    for bin in tool_bins {
-        prelude += &quote(bin);
-        prelude.push(':');
-    }
-    prelude += "\"${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}\"; export PATH; ";
     for (rel, target) in links {
         prelude += &crate::config::link_command(rel, target);
     }

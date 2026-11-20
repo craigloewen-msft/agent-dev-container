@@ -16,7 +16,7 @@ protocol over MXC's stdin and stdout pipes: `DATA`, `RESIZE{cols,rows}` and `EOF
 
 | Crate | What it is |
 |---|---|
-| `crates/hannibal` | The library: `Sandbox`, `HostConfig`, `agents`, `devcontainer`, `tools` |
+| `crates/hannibal` | The library: `Sandbox`, `HostConfig`, `agents`, `devcontainer` |
 | `crates/devcontainer-spec` | `devcontainer.json` and Features: parsing, ordering, merging, feature build (engine-independent) |
 | `crates/hannibal-protocol` | Framing codec shared by the host and the shim |
 | `crates/hannibal-pty-shim` | In-container PTY helper, built and embedded by `crates/hannibal/build.rs` |
@@ -28,7 +28,6 @@ Everything is under `%LOCALAPPDATA%\hannibal\`:
 | Folder | Contents |
 |---|---|
 | `pty-shim\` | The embedded shim, by hash |
-| `tools\<tool>\` | Injected tools, see [tools.md](tools.md) |
 | `agents\<app>\` | Agent records, see [devcontainers.md](devcontainers.md) |
 | `images\` | Built dev container images (tars), by content hash |
 | `features\` | Downloaded Features |

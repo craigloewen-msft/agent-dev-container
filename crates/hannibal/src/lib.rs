@@ -17,9 +17,8 @@
 //!
 //! [`Sandbox::config`] shares the user's config ([`HostConfig`], e.g. `%USERPROFILE%\.my-agent`)
 //! live and read-write, linked into the container user's home, so sign-ins and settings
-//! are the same in every container and on Windows. [`tools`] keeps an agent's CLI installed
-//! and updated on the host and injects it with [`Sandbox::tool`], so images and agents
-//! never run a stale version.
+//! are the same in every container and on Windows. The agent's CLI itself comes from the
+//! definition, e.g. as a dev container feature.
 //!
 //! WSLC has no TTY yet, so
 //! [`Sandbox::run_interactive`] starts the agent under `hannibal-pty-shim`, a static
@@ -47,7 +46,6 @@ mod interactive;
 mod paths;
 mod sandbox;
 mod shim;
-pub mod tools;
 
 #[cfg(windows)]
 pub use agents::{AgentArgs, AgentCommand, AgentInfo, AgentStatus, Agents, Session};

@@ -10,7 +10,6 @@
 
 use super::config::Config;
 use super::Messages;
-use crate::tools::Libc;
 use crate::{Error, Result};
 use devcontainer_spec::{Feature, FeatureSource, ImageMetadata, Merged, OciReference};
 use serde::{Deserialize, Serialize};
@@ -25,7 +24,6 @@ pub(crate) struct Image {
     pub tag: String,
     #[serde(skip)]
     pub tar: PathBuf,
-    pub libc: Libc,
     /// The image's `ENV`.
     pub env: Vec<(String, String)>,
     /// The user it runs as (`remoteUser`).
@@ -36,18 +34,10 @@ pub(crate) struct Image {
 }
 
 /// The definition's features to install, in install order, fetched (or, with `refresh`,
-/// fetched again) as needed. Features in `provided` (ids without a version) are skipped:
-/// the app provides them at run time.
-pub(crate) fn features(config: &Config, provided: &[String], refresh: bool, messages: &Messages) -> Result<Vec<Feature>> {
-    let is_provided = |reference: &str| {
-        let id = devcontainer_spec::feature_id(reference);
-        provided.iter().any(|p| devcontainer_spec::feature_id(p) == id)
-    };
+/// fetched again) as needed.
+pub(crate) fn features(config: &Config, refresh: bool, messages: &Messages) -> Result<Vec<Feature>> {
     let mut features = Vec::new();
     for request in config.spec.feature_requests()? {
-        if is_provided(&request.reference) {
-            continue;
-        }
         let dir = match &request.source {
             FeatureSource::Local(dir) => config.dir().join(dir),
             FeatureSource::Oci(reference) => fetch(reference, &request.reference, refresh, messages)?,
@@ -71,7 +61,7 @@ pub(crate) fn features(config: &Config, provided: &[String], refresh: bool, mess
         }
         features.push(feature);
     }
-    for (feature, dependency) in devcontainer_spec::missing_dependencies(&features, provided) {
+    for (feature, dependency) in devcontainer_spec::missing_dependencies(&features, &[]) {
         messages.warn(&format!("feature {feature} depends on {dependency}, which isn't in the definition; add it to features"));
     }
     Ok(devcontainer_spec::install_order(features, &config.spec.override_feature_install_order))
@@ -87,9 +77,24 @@ fn fetch(reference: &OciReference, written: &str, refresh: bool, messages: &Mess
         return Ok(dir);
     }
     messages.info(&format!("fetching feature {written}"));
-    let agent = crate::tools::agent(Some(Duration::from_secs(300)));
+    let agent = http_agent(Duration::from_secs(300));
     devcontainer_spec::oci::fetch_feature(&agent, reference, &dir)?;
     Ok(dir)
+}
+
+/// An HTTP client using the Windows certificate store, so it works behind TLS-inspecting
+/// proxies, and `HTTPS_PROXY`/`ALL_PROXY`.
+fn http_agent(timeout: Duration) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    let config = ureq::Agent::config_builder()
+        .tls_config(tls)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_global(Some(timeout))
+        .build();
+    ureq::Agent::new_with_config(config)
 }
 
 /// Builds (or reuses) the image of `config` with `features` installed, tagged
@@ -151,11 +156,10 @@ pub(crate) fn image(
             return Err(Error::io(format!("saving {}", tar.display()), e));
         }
     }
-    let libc = Libc::detect(&tag, Some(&tar))?;
-    let image = Image { tag, tar, libc, env: built.env, user: users.remote, merged };
+    let image = Image { tag, tar, env: built.env, user: users.remote, merged };
     let text = serde_json::to_string_pretty(&image).expect("images serialize");
     std::fs::write(&sidecar, text).map_err(|e| Error::io(format!("writing {}", sidecar.display()), e))?;
-    messages.info(&format!("image ready: {} ({})", image.tag, image.libc));
+    messages.info(&format!("image ready: {}", image.tag));
     Ok(image)
 }
 
