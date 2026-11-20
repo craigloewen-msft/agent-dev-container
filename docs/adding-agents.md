@@ -1,0 +1,59 @@
+# Adding an agent
+
+Each agent hannibal can run is a `Supported` entry in
+[`crates/hannibal/src/supported/`](../crates/hannibal/src/supported), and becomes the
+subcommand `hannibal <name>` with the shared options (`--agent`, `--config`, `--rebuild`,
+`--temporary`, `--shell`). `--list-agents` and `--delete-agent` cover every agent.
+
+1. Add a template, `supported/<name>.devcontainer.json`: the `devcontainer.json` written to
+   workspaces without one. It must install the agent's CLI, ideally with a feature that
+   installs it for `remoteUser` so the CLI can update itself.
+2. Add `supported/<name>.rs` with a `Supported` const (see
+   [`claude.rs`](../crates/hannibal/src/supported/claude.rs)):
+
+   ```rust
+   pub const COPILOT: Supported = Supported {
+       name: "copilot",                 // hannibal copilot
+       title: "GitHub Copilot CLI",     // for help and messages
+       program: "copilot",              // what runs in the container
+       template: include_str!("copilot.devcontainer.json"),
+       continue_args: &["--continue"],  // resume after the container was recreated
+       share_config,                    // fn(Sandbox) -> Sandbox
+       add_hint,                        // fn(hint, args) -> args
+   };
+   ```
+
+3. Add `mod <name>;` and the const to `ALL` in
+   [`supported/mod.rs`](../crates/hannibal/src/supported/mod.rs), and a row to the
+   README's table.
+
+## Sharing the agent's config
+
+`share_config` adds the user's Windows config with `Sandbox::config`, so a sign-in,
+setting or history saved in any container or on Windows is there for all of them. The
+path is shared read-write and linked into the container user's home:
+
+```rust
+fn share_config(sandbox: Sandbox) -> Sandbox {
+    sandbox
+        .config(HostConfig::home_dir(".copilot"))              // %USERPROFILE%\.copilot      ↔ ~/.copilot
+        .config(HostConfig::home_file(".copilot.json", "{}"))  // %USERPROFILE%\.copilot.json ↔ ~/.copilot.json
+    // or a folder exposed through an environment variable instead of a home link:
+    // .config(HostConfig::dir(r"D:\cfg").env("COPILOT_CONFIG_DIR"))
+}
+```
+
+* Nothing is copied, merged or locked. Concurrent runs share the config the way concurrent
+  processes on Windows do.
+* A missing path is created first: a folder, or a file with the given content.
+* The links (`ln -sfn`) are made at the start of every run. Writes through a symlinked
+  single file work: the agent saving `~/.copilot.json` updates the Windows file.
+* It must share the same paths on every run: an agent dev container's shares are fixed
+  when it's created.
+
+## The hint
+
+`add_hint` gets a short text telling the agent it runs in a dev container, where its
+definition is (`$HANNIBAL_DEVCONTAINER_CONFIG`) and that editing it gets it tools or
+folders. Pass it the agent's way (Claude uses `--append-system-prompt`), or return `args`
+unchanged when the arguments are a subcommand that doesn't take it.

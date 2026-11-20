@@ -13,19 +13,9 @@ use std::path::{Path, PathBuf};
 ///
 /// The path is created when it doesn't exist yet (a folder, or a file with the given
 /// initial content), so a first-time setup done in the container is saved on Windows. In the
-/// container it is reached through a symlink under the user's `$HOME` ([`link`](Self::link),
-/// the default for [`home_dir`](Self::home_dir) and [`home_file`](Self::home_file)), an
-/// environment variable set to its container path ([`env`](Self::env)), or both.
-///
-/// ```no_run
-/// use hannibal::{HostConfig, Sandbox};
-///
-/// Sandbox::new("my-agent:1.0")
-///     .config(HostConfig::home_dir(".my-agent"))                // %USERPROFILE%\.my-agent ↔ ~/.my-agent
-///     .config(HostConfig::home_file(".my-agent.json", "{}"))    // %USERPROFILE%\.my-agent.json ↔ ~/.my-agent.json
-///     .run_interactive(&["my-agent"])?;
-/// # Ok::<_, hannibal::Error>(())
-/// ```
+/// container it is reached through a symlink under the user's `$HOME` (for
+/// [`home_dir`](Self::home_dir) and [`home_file`](Self::home_file)), an environment variable
+/// set to its container path ([`env`](Self::env)), or both.
 #[derive(Debug, Clone)]
 pub struct HostConfig {
     host: HostPath,
@@ -55,25 +45,10 @@ impl HostConfig {
         Self { initial: Some(initial.into()), ..Self::home_dir(rel) }
     }
 
-    /// Host folder `path`. It is neither linked nor named in the environment unless you add
-    /// [`link`](Self::link) or [`env`](Self::env).
+    /// Host folder `path`, not linked into `$HOME`: name it in the environment with
+    /// [`env`](Self::env).
     pub fn dir(path: impl Into<PathBuf>) -> Self {
         Self { host: HostPath::Path(path.into()), initial: None, links: Vec::new(), env: Vec::new() }
-    }
-
-    /// Host file `path`, created with `initial` when it doesn't exist.
-    pub fn file(path: impl Into<PathBuf>, initial: impl Into<Vec<u8>>) -> Self {
-        Self { initial: Some(initial.into()), ..Self::dir(path) }
-    }
-
-    /// Also links it at `$HOME/<rel>` in the container (`rel` is relative, `/`-separated).
-    ///
-    /// The link is made at the start of every run. When `$HOME/<rel>` is a real file or
-    /// folder (e.g. one the image or an earlier run created) it is left alone, with a warning
-    /// on stderr.
-    pub fn link(mut self, rel: impl Into<String>) -> Self {
-        self.links.push(rel.into());
-        self
     }
 
     /// Also sets environment variable `var` in the container to its container path.
@@ -93,11 +68,6 @@ impl HostConfig {
                 Ok(Path::new(&profile).join(relative(rel)?.replace('/', "\\")))
             }
         }
-    }
-
-    /// Whether the host path exists yet (before a run creates it).
-    pub fn exists(&self) -> Result<bool> {
-        Ok(self.host_path()?.exists())
     }
 
     /// Creates the host path if needed and returns what a run needs: the normalized host

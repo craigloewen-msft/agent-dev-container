@@ -1,22 +1,22 @@
 # How it works
 
 ```
-your-app.exe ──> hannibal ──> mxc-sdk [wslc] ──> wslcsdk.dll ──> WSLC utility VM
-     │                                                               │
- Windows console (raw VT)                                container (fresh per run, or an agent's)
+hannibal.exe ──> mxc-sdk [wslc] ──> wslcsdk.dll ──> WSLC utility VM
+     │                                                   │
+ Windows console (raw VT)                    container (an agent dev container, or a temporary one)
      ⇅ framed stdin / raw stdout over MXC pipes  ⇄  hannibal-pty-shim ── openpty ── agent
 ```
 
 WSLC has no TTY API yet, so the agent runs under `hannibal-pty-shim`, a static Linux binary.
-`build.rs` compiles it for `x86_64-unknown-linux-musl` and embeds it in the library. At run
-time hannibal writes it to `%LOCALAPPDATA%\hannibal\pty-shim\hannibal-pty-shim-<hash>`,
+`build.rs` compiles it for `x86_64-unknown-linux-musl` and embeds it in `hannibal.exe`. At
+run time hannibal writes it to `%LOCALAPPDATA%\hannibal\pty-shim\hannibal-pty-shim-<hash>`,
 mounts that folder read-only and starts the agent through it. Images need nothing special,
 just `/bin/sh`. The shim runs the agent on a pseudo-terminal and uses a small framing
 protocol over MXC's stdin and stdout pipes: `DATA`, `RESIZE{cols,rows}` and `EOF`.
 
 | Crate | What it is |
 |---|---|
-| `crates/hannibal` | The library: `Sandbox`, `HostConfig`, `agents`, `devcontainer` |
+| `crates/hannibal` | The app: CLI (`main.rs`), supported agents (`supported/`), agent dev containers (`agents.rs`, `devcontainer/`), sandbox and terminal |
 | `crates/devcontainer-spec` | `devcontainer.json` and Features: parsing, ordering, merging, feature build (engine-independent) |
 | `crates/hannibal-protocol` | Framing codec shared by the host and the shim |
 | `crates/hannibal-pty-shim` | In-container PTY helper, built and embedded by `crates/hannibal/build.rs` |
@@ -28,7 +28,7 @@ Everything is under `%LOCALAPPDATA%\hannibal\`:
 | Folder | Contents |
 |---|---|
 | `pty-shim\` | The embedded shim, by hash |
-| `agents\<app>\` | Agent records, see [devcontainers.md](devcontainers.md) |
+| `agents\` | Agent dev container records, see [devcontainers.md](devcontainers.md) |
 | `images\` | Built dev container images (tars), by content hash |
 | `features\` | Downloaded Features |
 

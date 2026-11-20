@@ -1,28 +1,18 @@
-//! Agent dev containers: long-lived containers for an agent app, each built from a
-//! workspace's dev container definition (`devcontainer.json`).
+//! Agent dev containers: long-lived containers, each built from a workspace's dev container
+//! definition (`devcontainer.json`) and running one of the [supported agents](crate::supported).
 //!
-//! An app (e.g. `claude`) keeps its agent dev containers in an [`Agents`] collection.
 //! [`Agents::up`] finds the workspace of the current folder and its definition (creating
-//! one from the app's [template](Agents::template) if there's none), builds it, and
-//! opens the workspace's agent dev container: agent `dev` of app `claude` runs in the
-//! container `claude-dev`, created by its first run and kept (stopped) afterwards with
+//! one from the supported agent's template if there's none), builds it, and opens the
+//! workspace's agent dev container for that supported agent: agent `dev` runs in the
+//! container `hannibal-dev`, created by its first run and kept (stopped) afterwards with
 //! everything installed in it. When the definition changes, `up` shows what changed and
-//! asks to recreate the container. hannibal records each agent's folder, definition and
-//! built dev container in `%LOCALAPPDATA%\hannibal\agents\<app>\<name>.json`; MXC keeps
-//! the container itself. [`AgentArgs`] gives every app the same command-line flags.
-//!
-//! ```no_run
-//! use hannibal::agents::{AgentArgs, Agents};
-//!
-//! let agents = Agents::new("my-app")?.template(r#"{ "image": "mcr.microsoft.com/devcontainers/base:ubuntu" }"#);
-//! let cwd = std::env::current_dir().unwrap();
-//! let session = agents.up(&AgentArgs::default(), &cwd)?;
-//! let code = session.sandbox(&cwd)?.run_interactive(&["bash"])?;
-//! # Ok::<_, hannibal::Error>(())
-//! ```
+//! asks to recreate the container. Each agent's supported agent, folder, definition and
+//! built dev container are recorded in `%LOCALAPPDATA%\hannibal\agents\<name>.json`; MXC
+//! keeps the container itself.
 
 use crate::containers::{list_containers, remove_container, Container};
 use crate::devcontainer::{self, BuildOptions, Config, DevContainer, Messages};
+use crate::supported::Supported;
 use crate::{paths, Error, Result, Sandbox};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -30,26 +20,13 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Runs (or creates) a named agent dev container: `--agent <name>`.
-pub const AGENT_FLAG: &str = "--agent";
-/// Recreates the agent dev container: `--rebuild`.
-pub const REBUILD_FLAG: &str = "--rebuild";
-/// Uses another definition: `--config <file>`.
-pub const CONFIG_FLAG: &str = "--config";
-/// Runs in a fresh container that's deleted afterwards: `--temporary`.
-pub const TEMPORARY_FLAG: &str = "--temporary";
-/// Lists the agent dev containers: `--list-agents`.
-pub const LIST_AGENTS_FLAG: &str = "--list-agents";
-/// Deletes an agent dev container: `--delete-agent [name]`.
-pub const DELETE_AGENT_FLAG: &str = "--delete-agent";
-
+/// Containers are named `hannibal-<agent name>`, images `hannibal-devcontainer:<id>`.
+const PREFIX: &str = "hannibal";
 /// WSLC container names are at most 63 characters.
 const MAX_CONTAINER_NAME_LEN: usize = 63;
-const MAX_APP_LEN: usize = 24;
+const MAX_NAME_LEN: usize = MAX_CONTAINER_NAME_LEN - PREFIX.len() - 1;
 /// [`Agents::new_name`] keeps names short.
 const MAX_SUGGESTED_NAME_LEN: usize = 20;
-/// Version 1 records (before dev containers) have no dev container: they need a rebuild.
-const RECORD_VERSION: u32 = 2;
 
 /// Whether an agent is in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,14 +54,14 @@ impl std::fmt::Display for AgentStatus {
 #[derive(Debug, Clone)]
 pub struct AgentInfo {
     pub name: String,
+    /// The supported agent it runs (e.g. `claude`); empty for a container without a record.
+    pub kind: String,
     /// Its container's name.
     pub container: String,
-    /// The workspace folder it works in.
+    /// The workspace folder it works in; empty for a container without a record.
     pub folder: PathBuf,
-    /// Its definition, if it has been built.
-    pub config: Option<PathBuf>,
-    /// What its container was built from (`None` for agents made before dev containers).
-    pub dev_container: Option<DevContainer>,
+    /// Its definition.
+    pub config: PathBuf,
     pub status: AgentStatus,
     pub created_at: SystemTime,
     /// When a run last ended, if it ever ran.
@@ -96,95 +73,59 @@ pub struct AgentInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Record {
-    version: u32,
+    /// The supported agent it runs.
+    kind: String,
     folder: PathBuf,
-    #[serde(default)]
-    config: Option<PathBuf>,
+    config: PathBuf,
     created_at: u64,
-    /// What the container was built from; absent in version 1 records.
-    #[serde(default)]
-    dev_container: Option<DevContainer>,
+    /// What the container was built from.
+    dev_container: DevContainer,
 }
 
-/// The agent dev containers of one app.
+/// All agent dev containers.
 #[derive(Debug, Clone)]
 pub struct Agents {
-    app: String,
     dir: PathBuf,
-    template: Option<String>,
     messages: Messages,
 }
 
 impl Agents {
-    /// The agents of app `app` (1–24 characters from `[a-z0-9-]`, starting with a letter or
-    /// digit). Its containers are named `<app>-<agent name>`, its images `<app>-devcontainer`.
-    pub fn new(app: impl Into<String>) -> Result<Self> {
-        let app = app.into();
-        let ok = !app.is_empty()
-            && app.len() <= MAX_APP_LEN
-            && app.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && app.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-        if !ok {
-            return Err(Error::Config(format!(
-                "invalid agent app name {app:?}: use 1-{MAX_APP_LEN} characters from a-z, 0-9 and '-'"
-            )));
-        }
-        let dir = devcontainer::data_dir().join("agents").join(&app);
-        let messages = Messages::new(|message| eprintln!("{message}"));
-        Ok(Self { app, dir, template: None, messages })
-    }
-
-    /// The definition (JSON with comments) [`up`](Self::up) writes to
-    /// `.devcontainer\devcontainer.json` in a workspace that has none. Without one, `up`
-    /// fails in such a workspace.
-    pub fn template(mut self, contents: impl Into<String>) -> Self {
-        self.template = Some(contents.into());
-        self
-    }
-
-    /// Where progress messages and warnings go (default: stderr). Progress bars for the
-    /// slow steps (exporting and importing an image) are drawn on stderr directly, and only
-    /// when it's a terminal.
-    pub fn on_message(mut self, f: impl Fn(&str) + Send + Sync + 'static) -> Self {
-        self.messages = Messages::new(f);
-        self
-    }
-
-    /// The longest agent name this app can use.
-    pub fn max_name_len(&self) -> usize {
-        MAX_CONTAINER_NAME_LEN - self.app.len() - 1
+    /// Progress messages and warnings go to `messages`. Progress bars for the slow steps
+    /// (exporting and importing an image) are drawn on stderr directly, and only when it's a
+    /// terminal.
+    pub fn new(messages: Messages) -> Self {
+        Self { dir: devcontainer::data_dir().join("agents"), messages }
     }
 
     /// Checks that `name` can name an agent: characters from `[a-z0-9_.-]`, starting with a
-    /// letter or digit, at most [`max_name_len`](Self::max_name_len) long.
-    pub fn validate_name(&self, name: &str) -> Result<()> {
-        let max = self.max_name_len();
+    /// letter or digit, at most [`MAX_NAME_LEN`] long.
+    fn validate_name(name: &str) -> Result<()> {
         let ok = !name.is_empty()
-            && name.len() <= max
+            && name.len() <= MAX_NAME_LEN
             && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
             && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_.-".contains(c));
         if ok {
             Ok(())
         } else {
             Err(Error::Agent(format!(
-                "invalid agent name {name:?}: use 1-{max} characters from a-z, 0-9, '_', '.' and '-', \
+                "invalid agent name {name:?}: use 1-{MAX_NAME_LEN} characters from a-z, 0-9, '_', '.' and '-', \
                  starting with a letter or digit"
             )))
         }
     }
 
     /// The container agent `name` runs in.
-    pub fn container_name(&self, name: &str) -> String {
-        format!("{}-{name}", self.app)
+    fn container_name(name: &str) -> String {
+        format!("{PREFIX}-{name}")
     }
 
-    /// The app's agents, sorted by name.
+    /// All agents, sorted by name.
     pub fn list(&self) -> Result<Vec<AgentInfo>> {
         let mut names: Vec<String> = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries
                 .flatten()
                 .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_string))
-                .filter(|name| self.validate_name(name).is_ok())
+                .filter(|name| Self::validate_name(name).is_ok())
                 .collect(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(Error::io(format!("reading {}", self.dir.display()), e)),
@@ -200,19 +141,10 @@ impl Agents {
         Ok(agents)
     }
 
-    /// Agent `name`, if it exists.
-    pub fn get(&self, name: &str) -> Result<Option<AgentInfo>> {
-        self.validate_name(name)?;
-        match self.read_record(name)? {
-            Some(record) => Ok(Some(self.info(name, record, &list_containers()?, false))),
-            None => Ok(None),
-        }
-    }
-
-    /// The agents working in workspace `folder` (not in a folder above or below it), most
-    /// recently used first.
-    pub fn in_folder(&self, folder: &Path) -> Result<Vec<AgentInfo>> {
-        let folder = paths::host_path(folder)?;
+    /// The agents of the workspace host directory `cwd` is in (not of a folder above or
+    /// below it), most recently used first.
+    pub fn workspace_agents(&self, cwd: &Path) -> Result<Vec<AgentInfo>> {
+        let folder = paths::host_path(&Config::workspace_folder(cwd)?)?;
         let mut agents: Vec<AgentInfo> = self
             .list()?
             .into_iter()
@@ -222,15 +154,9 @@ impl Agents {
         Ok(agents)
     }
 
-    /// The agent of the workspace host directory `cwd` is in (the most recently used one, if
-    /// it has several).
-    pub fn workspace_agent(&self, cwd: &Path) -> Result<Option<AgentInfo>> {
-        Ok(self.in_folder(&Config::workspace_folder(cwd)?)?.into_iter().next())
-    }
-
     /// A short, unused agent name for an agent in `folder`: the folder's name made valid
     /// (`My Project` → `my-project`), with `-2`, `-3`, … appended if it's taken.
-    pub fn new_name(&self, folder: &Path) -> Result<String> {
+    fn new_name(&self, folder: &Path) -> Result<String> {
         let folder = PathBuf::from(paths::host_path(folder)?);
         let mut base = String::new();
         for c in folder.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default().chars() {
@@ -241,7 +167,7 @@ impl Agents {
             }
         }
         let base = base.trim_start_matches(['_', '.']);
-        let mut base: String = base.chars().take(MAX_SUGGESTED_NAME_LEN.min(self.max_name_len() - 4)).collect();
+        let mut base: String = base.chars().take(MAX_SUGGESTED_NAME_LEN).collect();
         while base.ends_with(['-', '_', '.']) {
             base.pop();
         }
@@ -250,7 +176,7 @@ impl Agents {
         }
         let containers = list_containers()?;
         let taken = |name: &str| {
-            self.record_path(name).exists() || containers.iter().any(|c| c.name == self.container_name(name))
+            self.record_path(name).exists() || containers.iter().any(|c| c.name == Self::container_name(name))
         };
         let name = std::iter::once(base.clone())
             .chain((2..).map(|i| format!("{base}-{i}")))
@@ -259,23 +185,21 @@ impl Agents {
         Ok(name)
     }
 
-    /// Opens the agent dev container `args` ask for, for a run started in host directory
-    /// `cwd`, building its definition first:
+    /// Opens the agent dev container running `kind` that `args` ask for, for a run started
+    /// in host directory `cwd`, building its definition first:
     ///
-    /// - The agent: [`--temporary`](TEMPORARY_FLAG) none (a fresh container), else
-    ///   [`--agent NAME`](AGENT_FLAG) (created in `cwd`'s workspace if it doesn't exist),
-    ///   else the first one of the workspace that isn't running, else a new one named by
-    ///   [`new_name`](Self::new_name).
-    /// - The definition: [`--config`](CONFIG_FLAG), else the agent's, else the workspace's,
-    ///   else a new one from the [template](Self::template).
+    /// - The agent: `--temporary` none (a fresh container), else `--agent NAME` (created in
+    ///   `cwd`'s workspace if it doesn't exist), else the workspace's first `kind` agent that
+    ///   isn't running, else a new one named by [`new_name`](Self::new_name).
+    /// - The definition: `--config`, else the agent's, else the workspace's, else a new one
+    ///   from `kind`'s template.
     ///
     /// If the definition changed since the container was created in ways that need a new
     /// container (mounts, image, features, create commands), it lists the changes and asks
     /// to recreate it. Anything installed outside the definition is lost then. Without a
-    /// terminal to ask on, it warns and keeps the old container and definition.
-    /// [`--rebuild`](REBUILD_FLAG) recreates it without asking, pulling the base image and
-    /// features again.
-    pub fn up(&self, args: &AgentArgs, cwd: &Path) -> Result<Session> {
+    /// terminal to ask on, it warns and keeps the old container and definition. `--rebuild`
+    /// recreates it without asking, pulling the base image and features again.
+    pub fn up(&self, kind: &'static Supported, args: &AgentArgs, cwd: &Path) -> Result<Session> {
         let cwd = PathBuf::from(paths::host_path(cwd)?);
         let config_arg = args
             .config
@@ -287,11 +211,18 @@ impl Agents {
         if !args.temporary {
             opened = Some(match &args.agent {
                 Some(name) => {
-                    self.validate_name(name)?;
+                    Self::validate_name(name)?;
                     let lock = self.lock(name)?;
-                    (name.clone(), lock, self.read_record(name)?)
+                    let record = self.read_record(name)?;
+                    if let Some(record) = record.as_ref().filter(|r| r.kind != kind.name) {
+                        return Err(Error::Agent(format!(
+                            "agent '{name}' runs {0}; use hannibal {0} --agent {name}",
+                            record.kind
+                        )));
+                    }
+                    (name.clone(), lock, record)
                 }
-                None => self.open_workspace_agent(&cwd)?,
+                None => self.open_workspace_agent(kind, &cwd)?,
             });
         }
         let record = opened.as_ref().and_then(|(_, _, record)| record.clone());
@@ -300,7 +231,7 @@ impl Agents {
             None => Config::workspace_folder(&cwd)?,
         };
 
-        let config_path = match config_arg.or_else(|| record.as_ref().and_then(|r| r.config.clone())) {
+        let config_path = match config_arg.or_else(|| record.as_ref().map(|r| r.config.clone())) {
             Some(path) if path.is_file() => {
                 self.messages.info(&format!("definition {}", path.display()));
                 path
@@ -314,14 +245,7 @@ impl Agents {
                     path
                 }
                 None => {
-                    let Some(template) = &self.template else {
-                        return Err(Error::DevContainer(format!(
-                            "{} has no dev container definition ({})",
-                            workspace.display(),
-                            Config::default_path(&workspace).display()
-                        )));
-                    };
-                    let path = Config::create(&workspace, template)?;
+                    let path = Config::create(&workspace, kind.template)?;
                     self.messages.info(&format!("created dev container definition {}", path.display()));
                     path
                 }
@@ -335,7 +259,7 @@ impl Agents {
         let dev_container = devcontainer::build(
             &config,
             &BuildOptions {
-                image_name: &format!("{}-devcontainer", self.app),
+                image_name: &format!("{PREFIX}-devcontainer"),
                 rebuild: args.rebuild,
                 messages: &self.messages,
             },
@@ -343,6 +267,7 @@ impl Agents {
 
         let mut session = Session {
             agents: self.clone(),
+            kind,
             args: AgentArgs { agent: None, rebuild: false, ..args.clone() },
             cwd: cwd.clone(),
             config: config_path.clone(),
@@ -358,32 +283,25 @@ impl Agents {
         session.args.agent = Some(name.clone());
 
         let containers = list_containers()?;
-        let container = self.container_name(&name);
+        let container = Self::container_name(&name);
         let has_container = containers.iter().any(|c| c.name == container);
         if record.is_none() && has_container {
             return Err(Error::Agent(format!(
-                "a container named '{container}' already exists, but it isn't an agent; delete it with {DELETE_AGENT_FLAG} {name}"
+                "a container named '{container}' already exists, but it isn't an agent; \
+                 delete it with hannibal --delete-agent {name}"
             )));
         }
         let mut use_new = true;
-        if has_container {
-            let old = record.as_ref().and_then(|r| r.dev_container.as_ref());
-            let changes = match old {
-                Some(old) => devcontainer::changes(old, &session.dev_container),
-                None => vec!["created before dev containers".to_string()],
-            };
+        if let Some(old) = record.as_ref().filter(|_| has_container).map(|r| &r.dev_container) {
+            let changes = devcontainer::changes(old, &session.dev_container);
             if args.rebuild || !changes.is_empty() {
                 use_new = args.rebuild || self.confirm_rebuild(&name, &changes);
                 if use_new {
                     self.messages.info(&format!("recreating agent dev container '{name}': deleting container {container}"));
                     remove_container(&container)?;
                     session.rebuilt = true;
-                } else if let Some(old) = old {
-                    session.dev_container = old.clone();
                 } else {
-                    return Err(Error::Agent(format!(
-                        "agent '{name}' was created before dev containers; recreate it with {REBUILD_FLAG}"
-                    )));
+                    session.dev_container = old.clone();
                 }
             }
         }
@@ -393,11 +311,11 @@ impl Agents {
         );
         let record = if use_new {
             let record = Record {
-                version: RECORD_VERSION,
+                kind: kind.name.to_string(),
                 folder: workspace,
-                config: Some(config_path),
+                config: config_path,
                 created_at,
-                dev_container: Some(session.dev_container.clone()),
+                dev_container: session.dev_container.clone(),
             };
             self.write_record(&name, &record)?;
             record
@@ -410,11 +328,11 @@ impl Agents {
         Ok(session)
     }
 
-    /// Opens the first agent of `cwd`'s workspace that isn't running, or picks a new name.
-    fn open_workspace_agent(&self, cwd: &Path) -> Result<(String, Lock, Option<Record>)> {
-        let workspace = Config::workspace_folder(cwd)?;
-        for agent in self.in_folder(&workspace)? {
-            if agent.status == AgentStatus::Running {
+    /// Opens the first `kind` agent of `cwd`'s workspace that isn't running, or picks a new
+    /// name.
+    fn open_workspace_agent(&self, kind: &Supported, cwd: &Path) -> Result<(String, Lock, Option<Record>)> {
+        for agent in self.workspace_agents(cwd)? {
+            if agent.kind != kind.name || agent.status == AgentStatus::Running {
                 continue;
             }
             if let Ok(lock) = self.lock(&agent.name) {
@@ -422,7 +340,7 @@ impl Agents {
                 return Ok((agent.name, lock, record));
             }
         }
-        let name = self.new_name(&workspace)?;
+        let name = self.new_name(&Config::workspace_folder(cwd)?)?;
         let lock = self.lock(&name)?;
         Ok((name, lock, None))
     }
@@ -435,7 +353,7 @@ impl Agents {
         }
         if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
             self.messages.warn(&format!(
-                "{text}Keeping the current container; run interactively or with {REBUILD_FLAG} to apply the changes"
+                "{text}Keeping the current container; run interactively or with --rebuild to apply the changes"
             ));
             return false;
         }
@@ -453,28 +371,28 @@ impl Agents {
     /// Deletes agent `name`: its container, with everything installed in it, and its record.
     /// Its folder and definition are not touched. Returns what was deleted.
     pub fn delete(&self, name: &str) -> Result<AgentInfo> {
-        self.validate_name(name)?;
+        Self::validate_name(name)?;
         let lock = self.lock(name).map_err(|e| match e {
             Error::Agent(_) => Error::Agent(format!("agent '{name}' is running; exit it first")),
             e => e,
         })?;
         let containers = list_containers()?;
-        let container = self.container_name(name);
+        let container = Self::container_name(name);
         let has_container = containers.iter().any(|c| c.name == container);
         let info = match self.read_record(name)? {
             Some(record) => self.info(name, record, &containers, true),
             None if has_container => AgentInfo {
                 name: name.to_string(),
+                kind: String::new(),
                 container: container.clone(),
                 folder: PathBuf::new(),
-                config: None,
-                dev_container: None,
+                config: PathBuf::new(),
                 status: AgentStatus::Stopped,
                 created_at: UNIX_EPOCH,
                 last_used_at: None,
                 disk_bytes: 0,
             },
-            None => return Err(Error::Agent(format!("there is no agent '{name}' (see {LIST_AGENTS_FLAG})"))),
+            None => return Err(Error::Agent(format!("there is no agent '{name}' (see hannibal --list-agents)"))),
         };
         if has_container {
             remove_container(&container)?;
@@ -492,18 +410,15 @@ impl Agents {
             return Ok(None);
         }
         let now = SystemTime::now();
-        let header = ["AGENT", "STATUS", "FOLDER", "DEFINITION", "CREATED", "LAST USED", "SIZE"];
+        let header = ["AGENT", "RUNS", "STATUS", "FOLDER", "DEFINITION", "CREATED", "LAST USED", "SIZE"];
         let mut rows = vec![header.into_iter().map(String::from).collect::<Vec<_>>()];
         for agent in &agents {
-            let definition = match &agent.config {
-                Some(config) => config.strip_prefix(&agent.folder).unwrap_or(config).display().to_string(),
-                None => "-".into(),
-            };
             rows.push(vec![
                 agent.name.clone(),
+                agent.kind.clone(),
                 agent.status.to_string(),
                 agent.folder.display().to_string(),
-                definition,
+                agent.config.strip_prefix(&agent.folder).unwrap_or(&agent.config).display().to_string(),
                 ago(now, agent.created_at),
                 agent.last_used_at.map_or_else(|| "never".into(), |t| ago(now, t)),
                 size(agent.disk_bytes),
@@ -522,7 +437,7 @@ impl Agents {
 
     /// `locked`: this process holds the agent's lock, so it isn't running elsewhere.
     fn info(&self, name: &str, record: Record, containers: &[Container], locked: bool) -> AgentInfo {
-        let container_name = self.container_name(name);
+        let container_name = Self::container_name(name);
         let container = containers.iter().find(|c| c.name == container_name);
         let status = match container {
             _ if !locked && self.is_running(name) => AgentStatus::Running,
@@ -531,10 +446,10 @@ impl Agents {
         };
         AgentInfo {
             name: name.to_string(),
+            kind: record.kind,
             container: container_name,
             folder: record.folder,
             config: record.config,
-            dev_container: record.dev_container,
             status,
             created_at: container.map_or(UNIX_EPOCH + Duration::from_secs(record.created_at), |c| c.created_at),
             // MXC sets last-used to the creation time until a run ends.
@@ -599,6 +514,7 @@ impl Agents {
 #[derive(Debug)]
 pub struct Session {
     agents: Agents,
+    kind: &'static Supported,
     /// What [`refresh`](Self::refresh) opens again.
     args: AgentArgs,
     cwd: PathBuf,
@@ -611,9 +527,9 @@ pub struct Session {
 
 impl Session {
     /// A sandbox running the dev container, starting in `cwd` when it's inside the
-    /// workspace and in the workspace otherwise. Add the app's own configs and environment;
-    /// for an agent they must be the same on every run, since its shares are fixed when its
-    /// container is created.
+    /// workspace and in the workspace otherwise. Add the agent's own configs and
+    /// environment; for an agent dev container they must be the same on every run, since its
+    /// shares are fixed when its container is created.
     pub fn sandbox(&self, cwd: &Path) -> Result<Sandbox> {
         let container = self.agent.as_ref().map(|a| a.info.container.as_str());
         let image = self.dev_container.image();
@@ -634,7 +550,7 @@ impl Session {
         &self.dev_container
     }
 
-    /// The agent, or `None` for [`--temporary`](TEMPORARY_FLAG).
+    /// The agent, or `None` for `--temporary`.
     pub fn agent(&self) -> Option<&AgentInfo> {
         self.agent.as_ref().map(|a| &a.info)
     }
@@ -645,8 +561,7 @@ impl Session {
     }
 
     /// Whether the agent's container was removed to apply a changed definition (or by
-    /// [`--rebuild`](REBUILD_FLAG)), so this run recreates it. Always true for a temporary
-    /// container.
+    /// `--rebuild`), so this run recreates it. Always true for a temporary container.
     pub fn rebuilt(&self) -> bool {
         self.rebuilt
     }
@@ -660,9 +575,9 @@ impl Session {
     /// definition (asking first, like [`Agents::up`]). Check [`rebuilt`](Self::rebuilt) on
     /// the result to see whether its container is new.
     pub fn refresh(self) -> Result<Session> {
-        let Session { agents, args, cwd, agent, .. } = self;
+        let Session { agents, kind, args, cwd, agent, .. } = self;
         drop(agent);
-        agents.up(&args, &cwd)
+        agents.up(kind, &args, &cwd)
     }
 }
 
@@ -705,53 +620,21 @@ impl Drop for Lock {
     }
 }
 
-/// What the agent flags on a command line ask for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentCommand {
-    /// Run: [`Agents::up`].
-    Up,
-    /// `--list-agents`: [`Agents::table`].
-    List,
-    /// `--delete-agent [NAME]`: [`Agents::delete`] (`None`: the current workspace's agent,
-    /// [`Agents::workspace_agent`]).
-    Delete(Option<String>),
-}
-
-/// The agent flags, for an app's [`clap`] parser: `#[command(flatten)] agent: AgentArgs`.
-/// Names are checked by [`Agents`], not here.
+/// Which agent dev container a run uses: the options of `hannibal <agent>`.
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct AgentArgs {
     /// Run in agent dev container NAME (created for the current workspace if it doesn't exist)
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["temporary", "list_agents", "delete_agent"])]
+    #[arg(long, value_name = "NAME", conflicts_with = "temporary")]
     pub agent: Option<String>,
     /// Use dev container definition FILE instead of the workspace's
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["list_agents", "delete_agent"])]
+    #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
     /// Recreate the agent dev container, pulling its image and features again
-    #[arg(long, conflicts_with_all = ["list_agents", "delete_agent"])]
+    #[arg(long)]
     pub rebuild: bool,
     /// Run in a fresh dev container that's deleted afterwards
-    #[arg(long, conflicts_with_all = ["list_agents", "delete_agent"])]
+    #[arg(long)]
     pub temporary: bool,
-    /// List the agent dev containers
-    #[arg(long, conflicts_with = "delete_agent")]
-    pub list_agents: bool,
-    /// Delete agent dev container NAME (default: the current workspace's), not its folder
-    #[arg(long, value_name = "NAME", num_args = 0..=1)]
-    pub delete_agent: Option<Option<String>>,
-}
-
-impl AgentArgs {
-    /// What the flags ask for.
-    pub fn command(&self) -> AgentCommand {
-        if let Some(name) = &self.delete_agent {
-            AgentCommand::Delete(name.clone())
-        } else if self.list_agents {
-            AgentCommand::List
-        } else {
-            AgentCommand::Up
-        }
-    }
 }
 
 fn remove_file(path: &Path) -> Result<()> {

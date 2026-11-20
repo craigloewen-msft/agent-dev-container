@@ -24,11 +24,6 @@ impl Config {
         devcontainer_spec::find_config(workspace)
     }
 
-    /// Where [`create`](Self::create) puts a new definition for `workspace`.
-    pub fn default_path(workspace: &Path) -> PathBuf {
-        devcontainer_spec::default_config_path(workspace)
-    }
-
     /// The workspace folder for a run started in host directory `cwd`: the nearest folder
     /// (`cwd` or above) with a definition, else the root of the git repository `cwd` is in,
     /// else `cwd`.
@@ -36,9 +31,8 @@ impl Config {
         Ok(devcontainer_spec::find_workspace(Path::new(&paths::host_path(cwd)?)))
     }
 
-    /// Writes `contents` as the definition of `workspace` at
-    /// [`default_path`](Self::default_path), unless the folder already has one, and returns
-    /// its path.
+    /// Writes `contents` as the definition of `workspace` at `.devcontainer\devcontainer.json`,
+    /// unless the folder already has one, and returns its path.
     pub fn create(workspace: &Path, contents: &str) -> Result<PathBuf> {
         Ok(devcontainer_spec::create_config(workspace, contents)?)
     }

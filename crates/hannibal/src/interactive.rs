@@ -28,21 +28,16 @@ impl Sandbox {
     ///
     /// hannibal mounts its embedded `hannibal-pty-shim` read-only into the container to
     /// provide the terminal, so the image needs nothing extra beyond `/bin/sh`.
-    /// Windows paths in `argv` are rewritten to container paths and shared, unless
-    /// [`translate_path_args`](Self::translate_path_args) is off.
+    /// Windows paths in `argv` are rewritten to container paths and shared.
     /// If stdin is not a console, its bytes are forwarded as-is and its end is
     /// delivered as the terminal's EOF character (like typing `^D`).
     pub fn run_interactive<S: AsRef<str>>(&self, argv: &[S]) -> Result<i32> {
         let terminal = Terminal::detect();
         let (cols, rows) = terminal.size().unwrap_or(DEFAULT_SIZE);
-        let (argv, arg_mounts) = if self.translates_path_args() {
-            paths::translate_args(argv)?
-        } else {
-            (argv.iter().map(|a| a.as_ref().to_string()).collect(), Vec::new())
-        };
+        let (argv, arg_mounts) = paths::translate_args(argv)?;
         let shim = shim::install()?;
         let command = shim::command(&shim, &argv, cols, rows, TERM)?;
-        let request = self.build_request(command, &arg_mounts, true)?;
+        let request = self.build_request(command, &arg_mounts)?;
         let starting = self.announce(&request);
         let mut process = mxc_sdk::v1::spawn(request, Default::default()).map_err(|e| self.mxc_error(e))?;
         if let Some(starting) = starting {

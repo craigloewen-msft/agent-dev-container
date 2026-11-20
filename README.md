@@ -1,43 +1,53 @@
 # hannibal
 
-Run AI agents in **WSL containers (WSLC)** through **MXC**, with a real interactive
-terminal, from any Rust application on Windows.
+Runs AI agent CLIs on Windows inside **WSL containers (WSLC)** through **MXC**, with a real
+interactive terminal. Each folder gets an **agent dev container**: a container that's kept
+between runs, built from the folder's standard `devcontainer.json`.
 
-```rust
-use hannibal::{HostConfig, Sandbox};
-
-let exit_code = Sandbox::new("my-agent:1.0-3f2a9c")
-    .image_tar(r"C:\my-app\my-agent.tar")
-    .working_dir(std::env::current_dir()?)
-    .config(HostConfig::home_dir(".my-agent"))
-    .run_interactive(&["my-agent", "--some-flag"])?;
+```powershell
+cd C:\src\my-project
+hannibal claude                        # Claude Code in this folder's agent dev container
+hannibal claude --rebuild              # recreate it from the definition
+hannibal claude --config ..\other.json # use another definition
+hannibal claude --agent dev            # a named one (created if new)
+hannibal claude --temporary            # a fresh container, deleted afterwards
+hannibal claude --shell                # bash instead of claude
+hannibal claude -- --help              # everything after hannibal's options goes to claude
+hannibal --list-agents
+hannibal --delete-agent [dev]          # this folder's, or a named one
 ```
 
-This starts a fresh container from the image, shares the current folder read-write, links
-the user's `~/.my-agent` config in live, and connects the Windows console to a terminal in
-the container. The container has full network access and no host environment.
+## Supported agents
 
-## Features
+| Command | Agent | Docs |
+|---|---|---|
+| `hannibal claude` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | [docs/agents/claude.md](docs/agents/claude.md) |
 
-| Feature | Docs |
-|---|---|
-| Share folders, rewrite Windows paths in arguments, git interop | [docs/sharing.md](docs/sharing.md) |
-| Share the user's Windows config live in every container | [docs/host-config.md](docs/host-config.md) |
-| Agent dev containers: long-lived, built from `devcontainer.json`, with shared CLI flags | [docs/devcontainers.md](docs/devcontainers.md) |
-| PTY shim, crates, limitations | [docs/architecture.md](docs/architecture.md) |
+More can be added: see [docs/adding-agents.md](docs/adding-agents.md).
 
-## Requirements
+* **`devcontainer.json` is the source of truth.** A folder without one gets the agent's
+  template as `.devcontainer\devcontainer.json`. Tools and extra folders go there, and the
+  agent knows it can edit it. See [docs/devcontainers.md](docs/devcontainers.md).
+* **Your Windows config, live.** The agent's config (e.g. `~/.claude`) is shared, so you
+  sign in once.
+* Only the workspace, the definition's mounts and paths in the arguments are visible. See
+  [docs/folder-access.md](docs/folder-access.md).
+* How it works (PTY shim, crates, limitations): [docs/architecture.md](docs/architecture.md).
 
-* Windows 11 with **WSL ≥ 3.0.5** (`wsl --update`).
-* Rust ≥ 1.93 (MSVC) and `rustup target add x86_64-unknown-linux-musl`.
-* MXC with named containers, checked out at `C:\cDev\mxc` (see [docs/devcontainers.md](docs/devcontainers.md)).
+## Installing
 
-## Shipping
+Requirements: Windows 11 with **WSL ≥ 3.0.5** (`wsl --update`), Rust ≥ 1.93 (MSVC) with
+`rustup target add x86_64-unknown-linux-musl`, and MXC with named containers checked out at
+`C:\cDev\mxc` (the `user/crloewen/wslc-named-containers` branch; `[patch.crates-io]` in
+`Cargo.toml` points at it).
 
-Put `wslcsdk.dll` (staged into `target\<profile>\`) next to your exe, and pass your image
-exported with `wslc save` to `image_tar`. Use content-versioned tags: a tag already in the
-store isn't re-imported. See [`claude-code-wslc-mxc`](../claude-code-wslc-mxc) for a full
-example.
+```powershell
+cargo install --path crates\hannibal
+Copy-Item target\release\wslcsdk.dll $env:USERPROFILE\.cargo\bin\
+```
+
+`hannibal.exe` needs `wslcsdk.dll` next to it (the build stages it into `target\<profile>\`).
+Images are built on first run.
 
 [`crates/devcontainer-spec`](crates/devcontainer-spec) is a standalone `devcontainer.json` and
 Features library, usable without hannibal.

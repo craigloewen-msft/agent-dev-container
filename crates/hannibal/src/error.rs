@@ -1,10 +1,8 @@
-/// Errors returned by hannibal.
+/// Errors in hannibal.
 ///
 /// Each message includes its underlying cause, so it is complete on its own; no
-/// `source()` is exposed, which keeps error-chain printers (e.g. `anyhow`'s `{:#}`)
-/// from repeating it.
+/// `source()` is exposed, which keeps `anyhow`'s `{:#}` from repeating it.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
     /// MXC rejected the request or could not start the container.
     #[error("{}", describe_mxc(.0))]

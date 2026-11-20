@@ -1,5 +1,5 @@
-//! Builds `hannibal-pty-shim` as a static Linux binary and embeds it in the library, so
-//! hannibal can inject it into any container image at run time.
+//! Builds `hannibal-pty-shim` as a static Linux binary and embeds it in the executable,
+//! so hannibal can inject it into any container image at run time.
 
 use std::env;
 use std::path::PathBuf;

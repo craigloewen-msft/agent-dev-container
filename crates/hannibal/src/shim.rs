@@ -1,6 +1,6 @@
 //! The embedded `hannibal-pty-shim` and the command line that starts it in the container.
 //!
-//! The shim is a static Linux binary built by `build.rs` and embedded in the library. At
+//! The shim is a static Linux binary built by `build.rs` and embedded in hannibal.exe. At
 //! run time it is written to `%LOCALAPPDATA%\hannibal\pty-shim\hannibal-pty-shim-<hash>`,
 //! the directory is mounted read-only into the container, and the shim is started as the
 //! container's command, so any image gets a real terminal. The directory is the same for

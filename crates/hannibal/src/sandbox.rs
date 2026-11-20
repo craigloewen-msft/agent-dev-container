@@ -1,4 +1,3 @@
-use crate::agents::{REBUILD_FLAG, TEMPORARY_FLAG};
 use crate::config::HostConfig;
 use crate::devcontainer::Messages;
 use crate::git;
@@ -7,8 +6,8 @@ use crate::progress::{self, Bar};
 use crate::shim;
 use crate::{Error, Result};
 use mxc_sdk::v1::{
-    self, configs::WslcConfig, ContainerRequest, Containment, FilesystemPolicy, MxcProcess, NetworkAction,
-    NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy, WaitResult,
+    self, configs::WslcConfig, ContainerRequest, Containment, FilesystemPolicy, NetworkAction,
+    NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy,
 };
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -20,16 +19,6 @@ fn absolute(path: &Path) -> Result<String> {
         .into_owned())
 }
 
-/// Captured result of [`Sandbox::run`].
-#[derive(Debug, Clone)]
-pub struct RunOutput {
-    pub exit_code: i32,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    /// Warnings reported by MXC.
-    pub warnings: Vec<String>,
-}
-
 /// A WSL container image, run through MXC with MXC's default policy.
 ///
 /// By default every run gets a fresh container from `image`, deleted when the run ends;
@@ -37,26 +26,18 @@ pub struct RunOutput {
 /// network access** (MXC's bridged networking). By default no host files are shared; use
 /// [`working_dir`](Self::working_dir) and [`share`](Self::share) to share folders. A
 /// shared host path appears at its WSL location (`C:\src\app` → `/mnt/c/src/app`, see
-/// [`container_path`](crate::container_path)), and the container sees only the shared
-/// paths and the directories leading to them.
-///
-/// ```no_run
-/// use hannibal::Sandbox;
-///
-/// let code = Sandbox::new("my-agent:1.0")
-///     .image_tar(r"C:\my-app\my-agent.tar")
-///     .working_dir(std::env::current_dir().unwrap())
-///     .run_interactive(&["my-agent"])?;
-/// # Ok::<_, hannibal::Error>(())
-/// ```
+/// [`container_path`](crate::paths::container_path)), and the container sees only the shared
+/// paths and the directories leading to them. When anything is shared, git in the
+/// container is configured for it: `GIT_CONFIG_*` variables mark all repositories safe
+/// (shared files appear owned by root, which git would otherwise refuse as "dubious
+/// ownership") and copy the host git's `core.autocrlf`, so CRLF checkouts made by Git for
+/// Windows don't show up as modified.
 #[derive(Debug, Clone)]
 pub struct Sandbox {
     image: String,
     image_tar: Option<PathBuf>,
     working_dir: Option<PathBuf>,
     shares: Vec<(PathBuf, Access)>,
-    translate_path_args: bool,
-    git_interop: bool,
     env: Vec<(String, String)>,
     name: Option<String>,
     configs: Vec<HostConfig>,
@@ -105,10 +86,6 @@ impl Starting {
 }
 
 impl Sandbox {
-    pub(crate) fn translates_path_args(&self) -> bool {
-        self.translate_path_args
-    }
-
     /// A sandbox running `image` (an OCI reference such as `my-agent:1.0`).
     pub fn new(image: impl Into<String>) -> Self {
         Self {
@@ -116,8 +93,6 @@ impl Sandbox {
             image_tar: None,
             working_dir: None,
             shares: Vec::new(),
-            translate_path_args: true,
-            git_interop: true,
             env: Vec::new(),
             name: None,
             configs: Vec::new(),
@@ -222,27 +197,6 @@ impl Sandbox {
         self
     }
 
-    /// Whether [`run_interactive`](Self::run_interactive) rewrites Windows paths in its
-    /// arguments (default `true`). An argument that is an absolute drive path (`C:\x`,
-    /// `c:/x`), or a `--flag=` with one as its value, is replaced by its container path,
-    /// and shared read-write when it exists. Other arguments, including paths embedded
-    /// in longer text, are passed as-is.
-    pub fn translate_path_args(mut self, enabled: bool) -> Self {
-        self.translate_path_args = enabled;
-        self
-    }
-
-    /// Whether to configure the container's git for shared repositories (default `true`).
-    ///
-    /// When anything is shared, hannibal sets `GIT_CONFIG_*` environment variables that
-    /// mark all repositories safe (shared files appear owned by root, which git would
-    /// otherwise refuse as "dubious ownership") and copy the host git's `core.autocrlf`,
-    /// so CRLF checkouts made by Git for Windows don't show up as modified.
-    pub fn git_interop(mut self, enabled: bool) -> Self {
-        self.git_interop = enabled;
-        self
-    }
-
     /// Import the image from a `docker save`/`wslc save` tar when it isn't cached yet.
     ///
     /// If `image` is already cached the tar is not re-imported, so give each build a
@@ -252,25 +206,11 @@ impl Sandbox {
         self
     }
 
-    pub fn image(&self) -> &str {
-        &self.image
-    }
-
-    /// Builds the MXC request that runs `command` (a POSIX `sh -c` command line), with the
-    /// configured shares and working directory.
-    pub fn request(&self, command: impl Into<String>) -> Result<ContainerRequest> {
-        self.build_request(command, &[], false)
-    }
-
-    /// Like [`request`](Self::request), also sharing `extra_rw` (normalized host paths)
-    /// read-write and, when `with_shim` is set or the sandbox is named, hannibal's PTY-shim
-    /// directory read-only.
-    pub(crate) fn build_request(
-        &self,
-        command: impl Into<String>,
-        extra_rw: &[String],
-        with_shim: bool,
-    ) -> Result<ContainerRequest> {
+    /// Builds the MXC request that runs `command` (a POSIX `sh -c` command line, started by
+    /// the PTY shim), with the configured shares and working directory, also sharing
+    /// `extra_rw` (normalized host paths) read-write and hannibal's PTY-shim directory
+    /// read-only.
+    pub(crate) fn build_request(&self, command: impl Into<String>, extra_rw: &[String]) -> Result<ContainerRequest> {
         if self.image.trim().is_empty() {
             return Err(Error::Config("an image is required".into()));
         }
@@ -309,7 +249,7 @@ impl Sandbox {
             command = prelude(&links) + &self.setup + &command;
         }
         let mut git_env = Vec::new();
-        if self.git_interop && !mounts.is_empty() {
+        if !mounts.is_empty() {
             git_env = git::environment(self.working_dir.as_deref());
         }
         let mut environment = Vec::new();
@@ -322,14 +262,7 @@ impl Sandbox {
         if !environment.is_empty() {
             request.environment = Some(environment);
         }
-        // A named container's mounts are fixed when it is created, so it always gets the
-        // shim directory: run, spawn and run_interactive can then all reuse it.
-        if with_shim || self.name.is_some() {
-            if !with_shim {
-                shim::install()?;
-            }
-            mounts.add(paths::host_path(&shim::dir())?, Access::ReadOnly);
-        }
+        mounts.add(paths::host_path(&shim::dir())?, Access::ReadOnly);
         if !mounts.is_empty() {
             let (readwrite_paths, readonly_paths) = mounts.into_lists();
             request.filesystem = Some(FilesystemPolicy {
@@ -358,33 +291,6 @@ impl Sandbox {
         Ok(request)
     }
 
-    /// Runs `command` to completion and captures its output.
-    pub fn run(&self, command: impl Into<String>) -> Result<RunOutput> {
-        let request = self.request(command)?;
-        // The bar (if any) is cleared when the run ends.
-        let _starting = self.announce(&request);
-        let result = v1::run(request, Default::default()).map_err(|e| self.mxc_error(e))?;
-        match result.outcome {
-            WaitResult::Exited(exit_code) => {
-                Ok(RunOutput { exit_code, stdout: result.stdout, stderr: result.stderr, warnings: result.warnings })
-            }
-            _ => Err(Error::TimedOut),
-        }
-    }
-
-    /// Starts `command` with piped stdio and returns the live MXC process.
-    ///
-    /// Drain stdout/stderr promptly: MXC's output queues are bounded.
-    pub fn spawn(&self, command: impl Into<String>) -> Result<MxcProcess> {
-        let request = self.request(command)?;
-        let starting = self.announce(&request);
-        let process = v1::spawn(request, Default::default()).map_err(|e| self.mxc_error(e))?;
-        if let Some(starting) = starting {
-            starting.started();
-        }
-        Ok(process)
-    }
-
     /// Explains MXC's "created with different settings" for an agent's container in agent
     /// terms instead of MXC's (whose fix would delete the agent).
     pub(crate) fn mxc_error(&self, e: v1::Error) -> Error {
@@ -401,8 +307,8 @@ impl Sandbox {
             .collect();
         Error::Agent(format!(
             "agent dev container '{name}' was created with different shares ({}). Its shares are fixed when \
-             it's created: add folders to the definition's mounts (which recreates it), run with {REBUILD_FLAG}, \
-             or use {TEMPORARY_FLAG}",
+             it's created: add folders to the definition's mounts (which recreates it), run with --rebuild, \
+             or use --temporary",
             differences.join("; ")
         ))
     }

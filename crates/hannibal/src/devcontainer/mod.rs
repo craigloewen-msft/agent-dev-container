@@ -16,6 +16,7 @@ use crate::paths::{self, Access};
 use crate::shim::quote;
 use crate::{Result, Sandbox};
 use devcontainer_spec::LifecycleStage;
+use owo_colors::OwoColorize;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,7 +47,7 @@ impl Messages {
     }
 
     pub fn warn(&self, message: &str) {
-        (self.0)(&format!("warning: {message}"))
+        (self.0)(&format!("{} {message}", "⚠️ warning:".yellow().bold()))
     }
 }
 
@@ -129,19 +130,9 @@ pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContai
 }
 
 impl DevContainer {
-    /// The image it runs (`<app>-devcontainer:<id>`).
+    /// The image it runs (`hannibal-devcontainer:<id>`).
     pub fn image(&self) -> &str {
         &self.image
-    }
-
-    /// The user commands run as (`remoteUser`).
-    pub fn user(&self) -> &str {
-        &self.user
-    }
-
-    /// The host folder it works in.
-    pub fn workspace(&self) -> &Path {
-        &self.workspace
     }
 
     /// Its definition file.
