@@ -54,8 +54,10 @@ impl Sandbox {
         let stop = Arc::new(AtomicBool::new(false));
         let console_out = terminal.output_is_console();
 
-        let out_pump = thread::spawn(move || pump(stdout, io::stdout(), console_out));
-        let err_pump = thread::spawn(move || pump(stderr, io::stderr(), console_out));
+        let out_pump = thread::spawn(move || pump(stdout, io::stdout(), console_out, false));
+        // Stderr isn't the shim's terminal (it carries the lifecycle commands' output, which
+        // run before the shim), so its bare LFs need a CR in the raw-mode console.
+        let err_pump = thread::spawn(move || pump(stderr, io::stderr(), console_out, true));
 
         let mut workers = Vec::new();
         if let Some(mut reader) = terminal.reader() {
@@ -132,9 +134,11 @@ fn send_data(stdin: &SharedStdin, bytes: &[u8]) -> bool {
 
 /// Copies container output to a host stream. Consoles only accept valid UTF-8 through
 /// Rust's std handles, so console output is sanitized (keeping split code points intact).
-fn pump(mut from: Box<dyn Read + Send>, mut to: impl Write, console: bool) {
+/// With `crlf`, a bare LF written to a console becomes CRLF.
+fn pump(mut from: Box<dyn Read + Send>, mut to: impl Write, console: bool, crlf: bool) {
     let mut buf = vec![0u8; 32 * 1024];
     let mut utf8 = Utf8Stream::default();
+    let mut after_cr = false;
     loop {
         let n = match from.read(&mut buf) {
             Ok(0) => break,
@@ -143,7 +147,10 @@ fn pump(mut from: Box<dyn Read + Send>, mut to: impl Write, console: bool) {
             Err(_) => break,
         };
         let written = if console {
-            let text = utf8.push(&buf[..n]);
+            let mut text = utf8.push(&buf[..n]);
+            if crlf {
+                text = add_cr(&text, &mut after_cr);
+            }
             to.write_all(text.as_bytes())
         } else {
             to.write_all(&buf[..n])
@@ -152,6 +159,20 @@ fn pump(mut from: Box<dyn Read + Send>, mut to: impl Write, console: bool) {
             break;
         }
     }
+}
+
+/// `text` with a CR before each LF that doesn't follow one; `after_cr` carries whether the
+/// previous chunk ended with a CR.
+fn add_cr(text: &str, after_cr: &mut bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\n' && !*after_cr {
+            out.push('\r');
+        }
+        out.push(c);
+        *after_cr = c == '\r';
+    }
+    out
 }
 
 /// Incremental lossy UTF-8 decoder that carries incomplete trailing sequences over.
@@ -191,5 +212,17 @@ impl Utf8Stream {
         }
         self.tail = rest.to_vec();
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::add_cr;
+
+    #[test]
+    fn add_cr_fixes_only_bare_line_feeds() {
+        let mut after_cr = false;
+        assert_eq!(add_cr("a\nb\r\nc\r", &mut after_cr), "a\r\nb\r\nc\r");
+        assert_eq!(add_cr("\nd\n", &mut after_cr), "\nd\r\n");
     }
 }

@@ -34,7 +34,8 @@ impl Bar {
                     let done = measure();
                     peak.fetch_max(done, Ordering::Relaxed);
                     if draw && done >= show_from {
-                        eprint!("\r{}", line(done, total, started.elapsed()));
+                        // Erase to end of line: the line can get shorter (e.g. "994.0 MB" -> "1.0 GB").
+                        eprint!("\r{}\x1b[K", line(done, total, started.elapsed()));
                         let _ = std::io::stderr().flush();
                         drawn = true;
                     }

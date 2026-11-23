@@ -65,6 +65,11 @@ crate.
 * **Changing a definition can add host mounts**, and an agent can edit its own
   definition. That's why changes that need a new container are only applied after an
   interactive confirm that lists them.
+* **Your organization's image policy applies.** When an administrator sets MXC's registry
+  allowlist (`HKLM\SOFTWARE\Policies\Mxc\WslcAllowedImageRegistries`), a definition whose
+  `image` (or Dockerfile `FROM`) is from another registry fails before anything is pulled
+  or started, saying which registries are allowed and how to fix it. This applies even to
+  images already cached.
 * Recreating loses anything installed outside the definition. Project files and the
   agent's config are on Windows and are kept.
 * The agent's own CLI comes from the definition too, typically as a feature. Installed for
