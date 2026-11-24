@@ -1,0 +1,2 @@
+# Shell scripts run in Linux: always check them out with LF line endings.
+* text=auto eol=lf
