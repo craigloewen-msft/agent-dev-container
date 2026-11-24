@@ -8,7 +8,10 @@
 //! MXC's store can only be reached through a live session, so it's pruned by each run
 //! ([`prune_store`] with the run's session). Removing images frees space in the store's
 //! disk for reuse but doesn't shrink it, so the store is deleted when its disk passes
-//! [`STORE_CAP`] ([`prepare_store`]); the next run imports its image again.
+//! [`STORE_CAP`]; the next run imports its image again.
+//!
+//! A store can only be used by one live session, so concurrent runs each lease their own
+//! ([`Store::lease`]): `store\slot-<n>`, the first one no other run holds.
 //!
 //! Everything here is best effort: a failure never stops a run.
 
@@ -16,6 +19,7 @@ use crate::devcontainer::{data_dir, Messages};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -28,17 +32,16 @@ const KEEP_DAYS: u64 = 30;
 /// Images (and tars) younger than this are never removed: a concurrent run may have built
 /// one and not recorded it yet.
 const GRACE: Duration = Duration::from_secs(3600);
-/// MXC's store is deleted before a run once its disk is larger than this.
+/// A store is deleted before a run once its disk is larger than this.
 const STORE_CAP: u64 = 20 << 30;
+/// How many runs can run at once, each in its own store.
+const STORE_SLOTS: usize = 16;
+/// `ERROR_SHARING_VIOLATION`: a live session has the store's disk.
+const SHARING_VIOLATION: i32 = 32;
 
-/// MXC's image store: `%LOCALAPPDATA%\agency-dev-container\store`, used by agency-dev-container only.
-pub(crate) fn store_dir() -> PathBuf {
+/// agency-dev-container's MXC image stores: `%LOCALAPPDATA%\agency-dev-container\store`.
+fn stores_dir() -> PathBuf {
     data_dir().join("store")
-}
-
-/// The store's disk, which the WSLC SDK creates in [`store_dir`].
-pub(crate) fn store_disk() -> PathBuf {
-    store_dir().join("storage.vhdx")
 }
 
 /// The store MXC uses when it isn't given one, shared with other MXC users. agency-dev-container
@@ -233,33 +236,145 @@ fn unix_time(text: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + h * 3600 + min * 60 + s - sign * off).ok()
 }
 
-/// Gets MXC's store ready for a run: removes the shared store agency-dev-container used before
-/// (once), and deletes its own when the disk passed [`STORE_CAP`].
-pub(crate) fn prepare_store(messages: Option<&Messages>) {
-    let marker = data_dir().join("old-mxc-store-removed");
-    if !marker.exists() {
-        let old = old_store_dir();
-        let removed = match std::fs::remove_file(old.join("storage.vhdx")) {
-            Ok(()) => true,
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+/// A run's MXC image store, leased until it's dropped.
+#[derive(Debug)]
+pub(crate) struct Store {
+    dir: PathBuf,
+    _lock: File,
+}
+
+impl Store {
+    /// Leases the first store no other run holds, after removing the shared store
+    /// agency-dev-container used before (once). It's deleted first when its disk passed
+    /// [`STORE_CAP`], and so are other unused stores not used for [`KEEP_DAYS`]; both are
+    /// reported to `messages`.
+    pub(crate) fn lease(messages: Option<&Messages>) -> Result<Store> {
+        remove_old_store();
+        let root = stores_dir();
+        std::fs::create_dir_all(&root).map_err(|e| Error::io(format!("creating {}", root.display()), e))?;
+        let info = |text: String| {
+            if let Some(messages) = messages {
+                messages.info(&text);
+            }
         };
-        if removed {
-            let _ = std::fs::remove_dir_all(&old);
-            let _ = std::fs::create_dir_all(data_dir());
-            let _ = std::fs::write(&marker, "");
+        for slot in 0..STORE_SLOTS {
+            let Some(store) = Store::try_slot(&root, slot)? else { continue };
+            if slot > 0 {
+                info(format!("Another run is using the image store, so this one uses {}", store.dir.display()));
+            }
+            let size = crate::progress::file_size(&store.disk());
+            if size > STORE_CAP && store.clear() {
+                info(format!(
+                    "Reset the image store {} ({}, over {}); this run imports its image again",
+                    store.dir.display(),
+                    crate::progress::size(size),
+                    crate::progress::size(STORE_CAP)
+                ));
+            }
+            remove_unused_stores(&root, slot);
+            return Ok(store);
+        }
+        Err(Error::Config(format!("all {STORE_SLOTS} image stores in {} are in use by other runs", root.display())))
+    }
+
+    /// Store `slot` if no other run holds it.
+    fn try_slot(root: &Path, slot: usize) -> Result<Option<Store>> {
+        let lock_path = root.join(format!("slot-{slot}.lock"));
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| Error::io(format!("opening {}", lock_path.display()), e))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(e)) => return Err(Error::io(format!("locking {}", lock_path.display()), e)),
+        }
+        let store = Store { dir: root.join(format!("slot-{slot}")), _lock: lock };
+        // A session can outlive the run that held the lock (WSLC reaps a crashed run's after
+        // up to a minute), and keeps the disk open meanwhile.
+        if disk_in_use(&store.disk()) {
+            return Ok(None);
+        }
+        if slot == 0 {
+            adopt_unslotted_disk(root, &store);
+        }
+        Ok(Some(store))
+    }
+
+    /// The folder MXC is given as `storage_path`.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The store's disk, which the WSLC SDK creates in [`dir`](Self::dir).
+    pub(crate) fn disk(&self) -> PathBuf {
+        self.dir.join("storage.vhdx")
+    }
+
+    /// Deletes the store (it's held, so nothing uses it), and says whether it did.
+    fn clear(&self) -> bool {
+        std::fs::remove_file(self.disk()).is_ok() && {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            true
         }
     }
-    let disk = store_disk();
-    let size = crate::progress::file_size(&disk);
-    if size > STORE_CAP && std::fs::remove_file(&disk).is_ok() {
-        let _ = std::fs::remove_dir_all(store_dir());
-        if let Some(messages) = messages {
-            messages.info(&format!(
-                "Reset MXC's image store ({}, over {}); this run imports its image again",
-                crate::progress::size(size),
-                crate::progress::size(STORE_CAP)
-            ));
+}
+
+fn disk_in_use(disk: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(disk)
+        .is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
+}
+
+/// Moves the disk of the single store agency-dev-container used before slots into
+/// `slot`, keeping its images, or deletes it when the slot has its own.
+fn adopt_unslotted_disk(root: &Path, slot: &Store) {
+    let old = root.join("storage.vhdx");
+    if !old.exists() || disk_in_use(&old) {
+        return;
+    }
+    if slot.disk().exists() || std::fs::create_dir_all(&slot.dir).is_err() || std::fs::rename(&old, slot.disk()).is_err() {
+        let _ = std::fs::remove_file(&old);
+    }
+}
+
+/// Deletes the stores other than `leased` that no run holds and none used for
+/// [`KEEP_DAYS`]. Store 0 is kept: it's the one every run uses first.
+fn remove_unused_stores(root: &Path, leased: usize) {
+    let unused = Duration::from_secs(KEEP_DAYS * 86_400);
+    for slot in (1..STORE_SLOTS).filter(|&slot| slot != leased) {
+        let dir = root.join(format!("slot-{slot}"));
+        let disk = dir.join("storage.vhdx");
+        let Ok(modified) = std::fs::metadata(&disk).and_then(|m| m.modified()) else { continue };
+        if modified.elapsed().is_ok_and(|age| age > unused) {
+            if let Ok(Some(store)) = Store::try_slot(root, slot) {
+                store.clear();
+            }
         }
+    }
+}
+
+/// Deletes the store MXC uses when it isn't given one, which agency-dev-container used
+/// before it had its own, once. While a session holds it, that's retried next run.
+fn remove_old_store() {
+    let marker = data_dir().join("old-mxc-store-removed");
+    if marker.exists() {
+        return;
+    }
+    let old = old_store_dir();
+    let removed = match std::fs::remove_file(old.join("storage.vhdx")) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if removed {
+        let _ = std::fs::remove_dir_all(&old);
+        let _ = std::fs::create_dir_all(data_dir());
+        let _ = std::fs::write(&marker, "");
     }
 }
 

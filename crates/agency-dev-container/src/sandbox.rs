@@ -63,7 +63,7 @@ pub struct Sandbox {
     configs: Vec<HostConfig>,
     image_env: Vec<(String, String)>,
     setup: String,
-    pub(crate) messages: Option<Messages>,
+    messages: Option<Messages>,
     start_message: Option<String>,
 }
 
@@ -83,6 +83,8 @@ pub(crate) struct Starting {
 pub(crate) struct Run {
     /// The run's MXC session, named after its container.
     session: String,
+    /// The image store the run uses, held until it ends.
+    store: crate::images::Store,
     nfs: Option<nfs::Mounts>,
     _served: wsl::Served,
 }
@@ -176,7 +178,7 @@ impl Sandbox {
         // MXC reports no import progress, so it's estimated from the store's disk growing,
         // which ends up about twice the tar's size.
         let import = self.image_tar.as_ref().map(|tar| {
-            let disk = crate::images::store_disk();
+            let disk = run.store.disk();
             let base = progress::file_size(&disk);
             Bar::start(progress::file_size(tar), IMPORT_NOTICED, move || {
                 progress::file_size(&disk).saturating_sub(base) / 2
@@ -322,6 +324,7 @@ impl Sandbox {
         // MXC names the run's session after its container, which the mounts are made and old
         // images removed through.
         let session = nfs::run_name();
+        let store = crate::images::Store::lease(self.messages.as_ref())?;
         let mounting = (!served.mounts.is_empty()).then(|| nfs::Mounts::new(session.clone(), served.mounts.clone()));
         if let Some(mounting) = &mounting {
             command = mounting.wait() + &command;
@@ -368,10 +371,10 @@ impl Sandbox {
             cpu_count: Some(cpu_count),
             memory_mb: Some(memory_mb),
             port_mappings: self.port_mappings(),
-            storage_path: Some(crate::images::store_dir().to_string_lossy().into_owned()),
+            storage_path: Some(store.dir().to_string_lossy().into_owned()),
             ..Default::default()
         });
-        Ok((request, Run { session, nfs: mounting, _served: served }))
+        Ok((request, Run { session, store, nfs: mounting, _served: served }))
     }
 
     /// The ports to forward. WSLC fails to start a container whose Windows port is taken, so

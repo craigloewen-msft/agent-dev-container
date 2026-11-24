@@ -38,7 +38,6 @@ impl Sandbox {
         let shim = shim::install()?;
         let command = shim::command(&shim, &argv, cols, rows, TERM)?;
         let (request, run) = self.build_request(command, &arg_mounts)?;
-        crate::images::prepare_store(self.messages.as_ref());
         let starting = self.announce(&request, &run);
         let mut process = mxc_sdk::v1::spawn(request, Default::default())?;
         // The command waits for these.

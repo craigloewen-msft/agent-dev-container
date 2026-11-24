@@ -33,15 +33,16 @@ Everything is under `%LOCALAPPDATA%\agency-dev-container\`:
 |---|---|
 | `pty-shim\` | The embedded shim, by hash |
 | `images\` | Built dev container images (tars), by content hash, and `index.json`: each definition file's current image |
-| `store\` | MXC's image store (`storage.vhdx`), where runs import images and run containers |
+| `store\` | MXC's image stores (`slot-<n>\storage.vhdx`), where runs import images and run containers: each run leases the first one no other run holds (`slot-<n>.lock`) |
 | `features\` | Downloaded Features |
 
 ## Known limitations
 
 * When stdin is piped, the agent still sees a TTY. Input is forwarded as keystrokes, and
   the end of input arrives as `^D`.
-* agency-dev-container's MXC store allows **one live session at a time**. A concurrent run fails with a
-  sharing violation (`0x80070020`). The same happens for up to a minute after a crashed
-  run, until WSLC reaps its session.
+* An MXC store allows **one live session at a time** (otherwise `0x80070020`, a sharing
+  violation), so a run started while another is live gets its own store, `slot-1` and up.
+  That store starts empty, so the run imports its image first (and the disk takes about
+  twice the image's size). Stores other than `slot-0` not used for 30 days are deleted.
 * Windows/x64 hosts only. Containers run x86-64 Linux images. From a WSL distro, the
   Windows exe runs through interop ([wsl.md](wsl.md)).

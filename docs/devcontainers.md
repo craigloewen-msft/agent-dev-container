@@ -91,14 +91,15 @@ crate.
   and the agent's config are on Windows and are kept.
 * The agent's own CLI comes from the definition too, typically as a feature. It can update
   itself during a run, but the update is gone afterwards; `--rebuild` picks up the latest.
-* One run at a time: every run uses agency-dev-container's MXC store
-  (`%LOCALAPPDATA%\agency-dev-container\store\`), which allows one live session (see
+* Runs can run at once, also in the same folder. Each uses its own MXC store in
+  `%LOCALAPPDATA%\agency-dev-container\store\`, since a store allows one live session, so
+  the first run alongside another imports its image into a new store (see
   [Known limitations](architecture.md#known-limitations)).
 * Images are `agency-dev-container:<hash>`, so each change to a definition builds a new one.
   Only each definition file's current image is kept: older ones are removed from
   `%LOCALAPPDATA%\agency-dev-container\images\`, the `wslc` build store and MXC's store.
   A definition not used for 30 days (or deleted) loses its image too. Images less than an
-  hour old are never removed. Removing images doesn't shrink MXC's store disk, so it's
+  hour old are never removed. Removing images doesn't shrink a store's disk, so a store is
   deleted before a run once it passes 20 GB, and that run imports its image again.
   Features are cached in `%LOCALAPPDATA%\agency-dev-container\features\`.
 * `WSLC_SESSION` picks the wslc session builds run in.
