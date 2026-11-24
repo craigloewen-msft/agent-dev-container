@@ -8,7 +8,8 @@ container sees only the shared paths and the directories leading to them.
   the agent starts in the current folder at its WSL path.
 * The definition's **bind mounts** are shared too:
   `"mounts": ["source=D:\\data,target=/mnt/d/data,type=bind,readonly"]`. The target must be
-  the source's WSL path. Changing them recreates the container (after asking).
+  the source's WSL path. Changing them recreates the container (after you approve the
+  change).
 * **Windows paths in the arguments** (`C:\x`, `c:/x`, `--flag=C:\x`) are rewritten to
   container paths and shared read-write if they exist: `agency-dev-container claude -- --add-dir
   D:\shared-lib` gives Claude `/mnt/d/shared-lib`. An agent dev container's shares are
@@ -16,7 +17,9 @@ container sees only the shared paths and the directories leading to them.
   or use `--temporary`.
 * The agent's **Windows config** is shared read-write (e.g. [Claude's](agents/claude.md#config)).
 * Nothing else on the host is visible. The container has full network access and no host
-  environment variables.
+  environment variables, except ones the definition names with `${localEnv:X}`. A
+  definition only runs once you've approved it, so the agent can't add mounts or
+  variables for itself (see [Approval](devcontainers.md#approval)).
 
 ## Need to know
 

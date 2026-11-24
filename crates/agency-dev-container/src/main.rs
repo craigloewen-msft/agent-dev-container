@@ -253,8 +253,8 @@ fn hint(session: &Session) -> Result<String> {
          Packages you install directly last only until the container is recreated. To change your environment \
          for good, edit that file: features or postCreateCommand for tools, mounts (type=bind, source = Windows \
          path, target = its /mnt/<drive>/... path) for other host folders. When you exit, the user is shown the \
-         changes and asked to recreate the container, and this conversation continues in it. Tell the user when \
-         you've changed it."
+         changes and asked to approve them (nothing in the file is used until they do) and to recreate the \
+         container, and this conversation continues in it. Tell the user when you've changed it."
     ))
 }
 

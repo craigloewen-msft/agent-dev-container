@@ -7,8 +7,9 @@
 * When it starts a session, claude gets `--append-system-prompt` telling it about its dev
   container (where the definition is, and that editing it gets it tools or folders). Not
   for its own subcommands (`claude mcp`, `claude update`, …).
-* When its definition changed during a run and the container is recreated, claude is
-  started again with `--continue`, picking up the conversation.
+* When its definition changed during a run, you're asked to approve the change, and if the
+  container is recreated for it, claude is started again with `--continue`, picking up
+  the conversation.
 
 ## Config
 

@@ -165,6 +165,11 @@ fn depth(path: &str) -> usize {
     components(path).count()
 }
 
+/// Whether normalized host path `inner` is `outer` or inside it (case-insensitive).
+pub(crate) fn is_within(outer: &Path, inner: &Path) -> bool {
+    contains(&outer.to_string_lossy(), &inner.to_string_lossy())
+}
+
 /// Whether `outer` is `inner` or one of its ancestors (case-insensitive, per component).
 fn contains(outer: &str, inner: &str) -> bool {
     let mut inner = components(inner);

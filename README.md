@@ -27,7 +27,8 @@ More can be added: see [docs/adding-agents.md](docs/adding-agents.md).
 
 * **`devcontainer.json` is the source of truth.** A folder without one gets the agent's
   template as `.devcontainer\devcontainer.json`. Tools and extra folders go there, and the
-  agent knows it can edit it. See [docs/devcontainers.md](docs/devcontainers.md).
+  agent knows it can edit it. A changed definition only runs once you approve it. See
+  [docs/devcontainers.md](docs/devcontainers.md).
 * **Your Windows config, live.** The agent's config (e.g. `~/.claude`) is shared, so you
   sign in once.
 * Only the workspace, the definition's mounts and paths in the arguments are visible. See

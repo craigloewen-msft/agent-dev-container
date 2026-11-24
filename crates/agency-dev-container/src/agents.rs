@@ -6,12 +6,14 @@
 //! workspace's agent dev container for that supported agent: agent `dev` runs in the
 //! container `agency-dev-container-dev`, created by its first run and kept (stopped) afterwards with
 //! everything installed in it. When the definition changes, `up` shows what changed and
-//! asks to recreate the container. Each agent's supported agent, folder, definition and
+//! asks the user to approve it (nothing in a definition is used before that) and to
+//! recreate the container. Each agent's supported agent, folder, definition and
 //! built dev container are recorded in `%LOCALAPPDATA%\agency-dev-container\agents\<name>.json`; MXC
 //! keeps the container itself.
 
 use crate::containers::{list_containers, remove_container, Container};
-use crate::devcontainer::{self, BuildOptions, Config, DevContainer, Messages};
+use crate::devcontainer::{self, Approvals, BuildOptions, Checked, Config, DevContainer, Messages, Source};
+use crate::paths::Access;
 use crate::supported::Supported;
 use crate::{paths, Error, Result, Sandbox};
 use serde::{Deserialize, Serialize};
@@ -86,6 +88,7 @@ struct Record {
 #[derive(Debug, Clone)]
 pub struct Agents {
     dir: PathBuf,
+    approvals: Approvals,
     messages: Messages,
 }
 
@@ -94,7 +97,7 @@ impl Agents {
     /// (exporting and importing an image) are drawn on stderr directly, and only when it's a
     /// terminal.
     pub fn new(messages: Messages) -> Self {
-        Self { dir: devcontainer::data_dir().join("agents"), messages }
+        Self { dir: devcontainer::data_dir().join("agents"), approvals: Approvals::new(), messages }
     }
 
     /// Checks that `name` can name an agent: characters from `[a-z0-9_.-]`, starting with a
@@ -194,10 +197,17 @@ impl Agents {
     /// - The definition: `--config`, else the agent's, else the workspace's, else a new one
     ///   from `kind`'s template.
     ///
+    /// Before anything in the definition is used, it must be approved: if it (or its
+    /// Dockerfile) differs from the version last approved for that file, it shows what
+    /// changed and asks; without a terminal to ask on, or if the user says no, the approved
+    /// version is used (and a definition never approved can't run). The supported agent's
+    /// own template needs no approval. See [`devcontainer::approval`].
+    ///
     /// If the definition changed since the container was created in ways that need a new
     /// container (mounts, image, features, create commands), it lists the changes and asks
-    /// to recreate it. Anything installed outside the definition is lost then. Without a
-    /// terminal to ask on, it warns and keeps the old container and definition. `--rebuild`
+    /// to recreate it (approving a change agrees to that). Anything installed outside the
+    /// definition is lost then. Without a terminal to ask on, it warns and keeps the old
+    /// container and definition. `--rebuild`
     /// recreates it without asking, pulling the base image and features again.
     pub fn up(&self, kind: &'static Supported, args: &AgentArgs, cwd: &Path) -> Result<Session> {
         let cwd = PathBuf::from(paths::host_path(cwd)?);
@@ -251,10 +261,48 @@ impl Agents {
                 }
             },
         };
-        let config_text = std::fs::read(&config_path).ok();
-        let config = Config::load(&config_path, &workspace)?;
+        let current = Source::read(&config_path, &workspace)?;
+        // A definition that can't run is reported as it is, before it's reviewed.
+        Config::from_source(&current, &workspace)?;
+        let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        let checked = devcontainer::approval::check(
+            &self.approvals,
+            &current,
+            kind.template,
+            &workspace,
+            &self.messages,
+            &mut |review| {
+                if !interactive {
+                    return None;
+                }
+                self.messages.info(review);
+                if let Some((name, _, Some(_))) = &opened {
+                    self.messages.info(&format!(
+                        "If this needs a new container, the container of agent '{name}' is recreated, and \
+                         anything installed in it outside the definition is lost."
+                    ));
+                }
+                Some(ask("Approve it? [y/N] ").is_some_and(|a| a == "y" || a == "yes"))
+            },
+        )?;
+        let (used, approved_now) = match checked {
+            Checked::Unchanged => (current.clone(), false),
+            Checked::Approved => (current.clone(), true),
+            Checked::Kept(approved) => (approved, false),
+        };
+        let config = Config::from_source(&used, &workspace)?;
         for warning in config.warnings() {
             self.messages.warn(warning);
+        }
+        let data = devcontainer::data_dir();
+        let writable = config.shares.iter().filter(|(_, access)| *access == Access::ReadWrite).map(|(p, _)| p.as_path());
+        if let Some(folder) = std::iter::once(config.workspace()).chain(writable).find(|f| paths::is_within(f, &data)) {
+            self.messages.warn(&format!(
+                "{} is shared read-write and contains {}, where approved definitions are kept, so the agent \
+                 can approve its own changes",
+                folder.display(),
+                data.display()
+            ));
         }
         let dev_container = devcontainer::build(
             &config,
@@ -270,8 +318,7 @@ impl Agents {
             kind,
             args: AgentArgs { agent: None, rebuild: false, ..args.clone() },
             cwd: cwd.clone(),
-            config: config_path.clone(),
-            config_text,
+            source: current,
             dev_container,
             agent: None,
             rebuilt: false,
@@ -295,7 +342,8 @@ impl Agents {
         if let Some(old) = record.as_ref().filter(|_| has_container).map(|r| &r.dev_container) {
             let changes = devcontainer::changes(old, &session.dev_container);
             if args.rebuild || !changes.is_empty() {
-                use_new = args.rebuild || self.confirm_rebuild(&name, &changes);
+                // Approving a change agrees to recreating the container for it.
+                use_new = args.rebuild || approved_now || self.confirm_rebuild(&name, &changes);
                 if use_new {
                     self.messages.info(&format!("Recreating agent dev container '{name}' (deleting container {container})"));
                     remove_container(&container)?;
@@ -358,14 +406,8 @@ impl Agents {
             return false;
         }
         self.messages.info(text.trim_end());
-        eprint!("Recreate its container now? Anything installed outside the definition is lost. [Y/n] ");
-        let _ = std::io::stderr().flush();
-        let mut answer = String::new();
-        if std::io::stdin().lock().read_line(&mut answer).is_err() {
-            return false;
-        }
-        let answer = answer.trim().to_ascii_lowercase();
-        answer.is_empty() || answer == "y" || answer == "yes"
+        ask("Recreate its container now? Anything installed outside the definition is lost. [Y/n] ")
+            .is_some_and(|answer| answer.is_empty() || answer == "y" || answer == "yes")
     }
 
     /// Deletes agent `name`: its container, with everything installed in it, and its record.
@@ -518,8 +560,9 @@ pub struct Session {
     /// What [`refresh`](Self::refresh) opens again.
     args: AgentArgs,
     cwd: PathBuf,
-    config: PathBuf,
-    config_text: Option<Vec<u8>>,
+    /// The definition on disk when the session was opened (which may not be the version
+    /// that runs, if it wasn't approved).
+    source: Source,
     dev_container: DevContainer,
     agent: Option<Agent>,
     rebuilt: bool,
@@ -566,14 +609,15 @@ impl Session {
         self.rebuilt
     }
 
-    /// Whether the definition file changed since [`Agents::up`] (e.g. the agent edited it).
+    /// Whether the definition file or its Dockerfile changed since [`Agents::up`] (e.g. the
+    /// agent edited it).
     pub fn config_changed(&self) -> bool {
-        std::fs::read(&self.config).ok() != self.config_text
+        self.source.changed()
     }
 
     /// Closes the session and opens the same dev container again, applying a changed
-    /// definition (asking first, like [`Agents::up`]). Check [`rebuilt`](Self::rebuilt) on
-    /// the result to see whether its container is new.
+    /// definition (asking to approve it first, like [`Agents::up`]). Check
+    /// [`rebuilt`](Self::rebuilt) on the result to see whether its container is new.
     pub fn refresh(self) -> Result<Session> {
         let Session { agents, kind, args, cwd, agent, .. } = self;
         drop(agent);
@@ -635,6 +679,16 @@ pub struct AgentArgs {
     /// Run in a fresh dev container that's deleted afterwards
     #[arg(long)]
     pub temporary: bool,
+}
+
+/// Asks `question` on stderr and reads the answer (trimmed, lowercase) from stdin, or
+/// `None` if it can't be read.
+fn ask(question: &str) -> Option<String> {
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer).ok()?;
+    Some(answer.trim().to_ascii_lowercase())
 }
 
 fn remove_file(path: &Path) -> Result<()> {

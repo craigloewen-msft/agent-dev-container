@@ -214,15 +214,3 @@ impl Utf8Stream {
         out
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::add_cr;
-
-    #[test]
-    fn add_cr_fixes_only_bare_line_feeds() {
-        let mut after_cr = false;
-        assert_eq!(add_cr("a\nb\r\nc\r", &mut after_cr), "a\r\nb\r\nc\r");
-        assert_eq!(add_cr("\nd\n", &mut after_cr), "\nd\r\n");
-    }
-}

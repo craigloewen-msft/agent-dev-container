@@ -5,7 +5,8 @@
 container definition (`devcontainer.json`, the format VS Code, Codespaces and the
 `devcontainer` CLI use). The definition is the source of truth: tools come from its image,
 Dockerfile and features, and extra folders from its mounts. The container is a cache of
-it, reused while the definition doesn't change and recreated (after asking) when it does.
+it, reused while the definition doesn't change and recreated (after you approve the
+change) when it does.
 
 ## Options
 
@@ -30,16 +31,44 @@ it, reused while the definition doesn't change and recreated (after asking) when
 3. **Definition:** `--config FILE`, else the agent dev container's, else the workspace's,
    else the agent's template written to `.devcontainer\devcontainer.json` (commit it with
    your project).
-4. **Build:** the image (or Dockerfile) plus features with `wslc build`, saved as a tar and
-   cached by content hash in `%LOCALAPPDATA%\agency-dev-container\images\`.
-5. **Compare:** if the container exists and its mounts, image or create commands changed,
+4. **Approve:** nothing in the definition is used until you approve it. If the definition
+   or its Dockerfile differs from the version you last approved for that file, the
+   changes are listed and you're asked `Approve it? [y/N]` (see [Approval](#approval)).
+   Declining, or running without a terminal, runs the version approved before; a
+   definition that was never approved doesn't run. The agent's own template needs no
+   approval.
+5. **Build:** the approved image (or Dockerfile) plus features with `wslc build`, saved as
+   a tar and cached by content hash in `%LOCALAPPDATA%\agency-dev-container\images\`.
+6. **Compare:** if the container exists and its mounts, image or create commands changed,
    the changes are listed (mounts first) and you're asked `Recreate its container now?
-   [Y/n]`. Declining, or running without a terminal, keeps the old container. Environment
-   and start commands apply without recreating.
-6. **Run:** the agent starts in cwd when it's inside the workspace, otherwise in the
+   [Y/n]`, unless you just approved them, which agrees to recreating it. Declining, or
+   running without a terminal, keeps the old container. Environment and start commands
+   apply without recreating.
+7. **Run:** the agent starts in cwd when it's inside the workspace, otherwise in the
    workspace. `AGENCY_DEV_CONTAINER_CONFIG` holds the definition's container path, and the
    agent is told it may edit it to get tools or folders. If it changed during the run,
    you're asked as above, and the agent continues its conversation in the new container.
+
+## Approval
+
+The agent can edit its own definition, and a definition reaches beyond the container:
+`${localEnv:X}` copies a Windows environment variable into it, mounts share host folders,
+and the image build reads the Dockerfile's build context and local features, wherever they
+are. So the version that runs is always one you approved:
+
+* Approved versions (the definition's text and its Dockerfile's) are kept per definition
+  file in `%LOCALAPPDATA%\agency-dev-container\approved\`, which is never shared with a
+  container. Every agent and `--temporary` run using that file shares the approval.
+* The review lists each changed property (`+` added, `-` removed, `~` changed), with
+  variables as written, so environment variables show by name, never by value; then the
+  changed Dockerfile lines; then notes: which Windows environment variables it reads (new
+  ones marked), which host folders it newly shares, and build inputs outside the
+  workspace. Comments and formatting don't count as changes.
+* A definition you didn't write (e.g. one committed to a repository you cloned) is
+  reviewed in full before its first run.
+* `--rebuild` rebuilds the approved version. To forget approvals, delete the folder.
+* If the workspace or a read-write mount contains `%LOCALAPPDATA%\agency-dev-container`,
+  the agent could approve its own changes, and you're warned.
 
 ## Supported definition
 
@@ -62,9 +91,9 @@ crate.
 
 ## Need to know
 
-* **Changing a definition can add host mounts**, and an agent can edit its own
-  definition. That's why changes that need a new container are only applied after an
-  interactive confirm that lists them.
+* **Changing a definition can add host mounts or pass Windows environment variables in**,
+  and an agent can edit its own definition. That's why a changed definition only runs
+  after you approve it in a terminal (see [Approval](#approval)).
 * **Your organization's image policy applies.** When an administrator sets MXC's registry
   allowlist (`HKLM\SOFTWARE\Policies\Mxc\WslcAllowedImageRegistries`), a definition whose
   `image` (or Dockerfile `FROM`) is from another registry fails before anything is pulled

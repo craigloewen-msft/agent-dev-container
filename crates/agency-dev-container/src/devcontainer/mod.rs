@@ -5,11 +5,14 @@
 //! [`DevContainer`]: the image (the definition's image or Dockerfile, plus its features),
 //! and everything needed to run it — environment, shares, lifecycle commands.
 //! [`agents`](crate::agents) keeps one long-lived container per workspace from it and
-//! recreates the container when the definition changes.
+//! recreates the container when the definition changes. A definition is only built once
+//! the user approved it ([`approval`]).
 
+pub(crate) mod approval;
 mod build;
 pub(crate) mod config;
 
+pub(crate) use approval::{Approvals, Checked, Source};
 pub use config::Config;
 
 use crate::paths::{self, Access};

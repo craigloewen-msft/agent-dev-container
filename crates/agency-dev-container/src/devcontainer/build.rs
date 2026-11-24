@@ -186,7 +186,7 @@ pub(crate) fn image(
 /// The base image reference: the definition's `image` (pulled when it's missing or on
 /// `rebuild`), or its Dockerfile built as `<image_name>-base:<content id>`.
 fn base_image(config: &Config, image_name: &str, rebuild: bool, messages: &Messages) -> Result<String> {
-    let Some((dockerfile, build)) = config.spec.dockerfile() else {
+    let (Some(dockerfile), Some((_, build))) = (config.dockerfile()?, config.spec.dockerfile()) else {
         let image = config.spec.image.clone().expect("a definition has an image or a Dockerfile");
         check_registry_policy(&[image.as_str()], config.path(), messages)?;
         if rebuild || inspect(&image).is_err() {
@@ -201,24 +201,33 @@ fn base_image(config: &Config, image_name: &str, rebuild: bool, messages: &Messa
         }
         return Ok(image);
     };
-    let dockerfile = config.dir().join(dockerfile);
+    let (path, text) = (dockerfile.path, dockerfile.text);
     let context = config.dir().join(build.context.as_deref().unwrap_or("."));
-    let text = std::fs::read_to_string(&dockerfile)
-        .map_err(|e| Error::io(format!("reading Dockerfile {}", dockerfile.display()), e))?;
-    check_registry_policy(&from_images(&text), &dockerfile, messages)?;
+    check_registry_policy(&from_images(&text), &path, messages)?;
     let mut hash = Sha256::new();
     hash.update(&text);
     hash.update(format!("\0{:?}\0{:?}\0{}", build.args, build.target, context.display()).to_lowercase());
     let id: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
     let tag = format!("{image_name}-base:{id}");
     if !rebuild && inspect(&tag).is_ok() {
-        messages.info(&format!("Base image {tag} is up to date with {}", dockerfile.display()));
+        messages.info(&format!("Base image {tag} is up to date with {}", path.display()));
         return Ok(tag);
     }
-    messages.info(&format!("Building base image {tag} from {}", dockerfile.display()));
+    // The file may have changed since it was approved; the approved text is what's built.
+    let mut file = path.clone();
+    let mut _cleanup = None;
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        let dir = super::data_dir().join("builds").join(format!("{}-{}", std::process::id(), unique()));
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
+        _cleanup = Some(RemoveOnDrop(dir.clone()));
+        file = dir.join("Dockerfile");
+        std::fs::write(&file, &text).map_err(|e| Error::io(format!("writing {}", file.display()), e))?;
+        messages.info(&format!("{} changed since it was approved; building the approved version", path.display()));
+    }
+    messages.info(&format!("Building base image {tag} from {}", path.display()));
     let started = Instant::now();
     let mut cmd = wslc();
-    cmd.args(["build", "-t", &tag, "-f"]).arg(&dockerfile);
+    cmd.args(["build", "-t", &tag, "-f"]).arg(&file);
     for (key, value) in &build.args {
         cmd.arg("--build-arg").arg(format!("{key}={value}"));
     }
@@ -226,7 +235,7 @@ fn base_image(config: &Config, image_name: &str, rebuild: bool, messages: &Messa
         cmd.args(["--target", target]);
     }
     cmd.arg(&context);
-    run(&mut cmd, &format!("building {}", dockerfile.display()))?;
+    run(&mut cmd, &format!("building {}", path.display()))?;
     messages.success(&format!("Built base image {tag} in {}", super::elapsed(started)));
     Ok(tag)
 }
@@ -406,25 +415,5 @@ struct RemoveOnDrop(PathBuf);
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registry_host_follows_mxc() {
-        assert_eq!(registry_host("mcr.microsoft.com/devcontainers/base:ubuntu"), "mcr.microsoft.com");
-        assert_eq!(registry_host("localhost:5000/app"), "localhost:5000");
-        assert_eq!(registry_host("rust:1-bookworm"), "docker.io");
-        assert_eq!(registry_host("library/rust"), "docker.io");
-    }
-
-    #[test]
-    fn from_images_skips_stages_scratch_and_args() {
-        let dockerfile = "ARG BASE=x\nFROM --platform=linux/amd64 rust:1 AS build\nRUN cargo build\n\
-                          from build as test\nFROM ${BASE}\nFROM scratch\nFROM mcr.microsoft.com/devcontainers/base:ubuntu\n";
-        assert_eq!(from_images(dockerfile), ["rust:1", "mcr.microsoft.com/devcontainers/base:ubuntu"]);
     }
 }

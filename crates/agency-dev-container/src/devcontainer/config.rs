@@ -2,6 +2,7 @@
 //! what MXC can do: the workspace is shared at its WSL path, bind mounts become shares, and
 //! container settings MXC owns are warned about and ignored.
 
+use super::approval::{Dockerfile, Source};
 use crate::paths::{self, Access};
 use crate::{Error, Result};
 use devcontainer_spec::{DevContainerConfig, Variables};
@@ -14,6 +15,8 @@ pub struct Config {
     workspace: PathBuf,
     pub(crate) spec: DevContainerConfig,
     pub(crate) shares: Vec<(PathBuf, Access)>,
+    /// The approved Dockerfile, when the definition came from a [`Source`].
+    dockerfile: Option<Dockerfile>,
     warnings: Vec<String>,
 }
 
@@ -37,21 +40,28 @@ impl Config {
         Ok(devcontainer_spec::create_config(workspace, contents)?)
     }
 
-    /// Reads the definition at `path` for host folder `workspace`.
-    pub fn load(path: &Path, workspace: &Path) -> Result<Config> {
-        let path = PathBuf::from(paths::host_path(path)?);
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
-        Self::parse(&text, &path, workspace)
+    /// The definition (and Dockerfile) of `source`, for host folder `workspace`. The image is
+    /// built from the Dockerfile text in `source`, not from the file on disk.
+    pub(crate) fn from_source(source: &Source, workspace: &Path) -> Result<Config> {
+        let mut config = Self::parse(&source.text, &source.config, workspace)?;
+        config.dockerfile = source.dockerfile.clone();
+        Ok(config)
+    }
+
+    /// Parses definition `text` (at `path`, for host folder `workspace`), substituting its
+    /// variables, without checking what agency-dev-container supports.
+    pub(crate) fn parse_spec(text: &str, path: &Path, workspace: &Path) -> Result<DevContainerConfig> {
+        let workspace = PathBuf::from(paths::host_path(workspace)?);
+        let variables = Variables::new(&workspace, paths::container_path(&workspace)?, path);
+        DevContainerConfig::parse(text, &variables).map_err(|e| Error::DevContainer(format!("{}: {e}", path.display())))
     }
 
     /// Parses `text`, the definition at `path`, for host folder `workspace`.
     pub fn parse(text: &str, path: &Path, workspace: &Path) -> Result<Config> {
         let invalid = |e: String| Error::DevContainer(format!("{}: {e}", path.display()));
+        let spec = Self::parse_spec(text, path, workspace)?;
         let workspace = PathBuf::from(paths::host_path(workspace)?);
         let container_workspace = paths::container_path(&workspace)?;
-        let variables = Variables::new(&workspace, container_workspace.clone(), path);
-        let spec = DevContainerConfig::parse(text, &variables).map_err(|e| invalid(e.to_string()))?;
 
         let mut warnings = Vec::new();
         let mut warn = |w: String| warnings.push(format!("{}: {w}", path.display()));
@@ -100,7 +110,38 @@ impl Config {
             }
             shares.push((source, if mount.read_only { Access::ReadOnly } else { Access::ReadWrite }));
         }
-        Ok(Config { path: path.to_path_buf(), workspace, spec, shares, warnings })
+        Ok(Config { path: path.to_path_buf(), workspace, spec, shares, dockerfile: None, warnings })
+    }
+
+    /// The Dockerfile the base image is built from, if any: its path and the text to build
+    /// (the approved one, which may differ from the file on disk).
+    pub(crate) fn dockerfile(&self) -> Result<Option<Dockerfile>> {
+        let Some((file, _)) = self.spec.dockerfile() else {
+            return Ok(None);
+        };
+        let path = self.dir().join(file);
+        if let Some(approved) = self.dockerfile.as_ref().filter(|d| d.path == path) {
+            return Ok(Some(approved.clone()));
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| Error::io(format!("reading Dockerfile {}", path.display()), e))?;
+        Ok(Some(Dockerfile { path, text }))
+    }
+
+    /// The host files and folders the image build reads, described: the Dockerfile, its
+    /// build context and local features.
+    pub(crate) fn build_inputs(&self) -> Vec<(String, PathBuf)> {
+        let mut inputs = Vec::new();
+        if let Some((file, build)) = self.spec.dockerfile() {
+            inputs.push(("Dockerfile".to_string(), self.dir().join(file)));
+            inputs.push(("build context".to_string(), self.dir().join(build.context.as_deref().unwrap_or("."))));
+        }
+        for request in self.spec.feature_requests().unwrap_or_default() {
+            if let devcontainer_spec::FeatureSource::Local(dir) = &request.source {
+                inputs.push((format!("local feature {}", request.reference), self.dir().join(dir)));
+            }
+        }
+        inputs
     }
 
     /// The definition file.
