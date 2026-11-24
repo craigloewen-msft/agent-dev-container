@@ -9,7 +9,7 @@ use crate::wsl;
 use crate::{Error, Result};
 use mxc_sdk::v1::{
     configs::WslcConfig, ContainerRequest, Containment, FilesystemPolicy, NetworkAction,
-    NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy,
+    NetworkEgressPolicy, NetworkIngressPolicy, NetworkPeerPolicy, NetworkPolicy, NetworkRulePolicy,
 };
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -41,8 +41,9 @@ fn host_resources() -> Result<(u32, u64)> {
 /// A WSL container image, run through MXC with MXC's default policy.
 ///
 /// Every run gets a fresh container from `image`, deleted when the run ends. Containers use
-/// all host logical CPUs and half the host's total physical RAM. Containers get **full
-/// network access** (MXC's bridged networking). By default no host files are shared; use
+/// all host logical CPUs and half the host's total physical RAM. Containers get **network
+/// access except to [`BLOCKED_EGRESS`]** (through MXC's filtering proxy, so only proxy-aware
+/// TCP clients reach out); a run that forwards ports gets full bridged networking instead. By default no host files are shared; use
 /// [`working_dir`](Self::working_dir) and [`share`](Self::share) to share folders. A
 /// shared host path appears at its WSL location (`C:\src\app` → `/mnt/c/src/app`, see
 /// [`container_path`](crate::paths::container_path)), and the container sees only the shared
@@ -66,6 +67,9 @@ pub struct Sandbox {
     messages: Option<Messages>,
     start_message: Option<String>,
 }
+
+/// IPv4 ranges the container can't reach: example.com's addresses (resolved 2026-11-24).
+const BLOCKED_EGRESS: &[&str] = &["104.20.23.154/32", "172.66.147.243/32"];
 
 /// Image bytes taken as MXC importing the image into a store that might have had it.
 const IMPORT_NOTICED: u64 = 32 << 20;
@@ -355,26 +359,58 @@ impl Sandbox {
             denied_paths: Vec::new(),
             clear_policy_on_exit: None,
         });
-        // Full network: MXC isolates WSLC containers unless egress, ingress and host
-        // loopback are all allowed, which gives the container bridged networking.
-        request.network = Some(NetworkPolicy {
-            egress: Some(NetworkEgressPolicy { default: Some(NetworkAction::Allow), ..Default::default() }),
-            ingress: Some(NetworkIngressPolicy {
-                default: Some(NetworkAction::Allow),
-                host_loopback: Some(NetworkAction::Allow),
-            }),
-            runtime_config: None,
-        });
+        let port_mappings = self.port_mappings();
+        request.network = Some(self.network_policy(&port_mappings));
         request.containment = Containment::Wslc(WslcConfig {
             image: self.image.clone(),
             image_tar_path,
             cpu_count: Some(cpu_count),
             memory_mb: Some(memory_mb),
-            port_mappings: self.port_mappings(),
+            port_mappings,
             storage_path: Some(store.dir().to_string_lossy().into_owned()),
             ..Default::default()
         });
         Ok((request, Run { session, store, nfs: mounting, _served: served }))
+    }
+
+    /// Open egress minus [`BLOCKED_EGRESS`]. Deny rules make MXC route the container through
+    /// its built-in filtering proxy, which in mxc-sdk 1.1.0 can't carry port mappings or host
+    /// loopback, so a run that forwards ports keeps unfiltered bridged networking instead.
+    fn network_policy(&self, port_mappings: &[(u16, u16)]) -> NetworkPolicy {
+        if !port_mappings.is_empty() {
+            if let Some(messages) = &self.messages {
+                messages.warn(&format!(
+                    "Forwarding ports, so egress to {} is not blocked (MXC's filtering proxy can't \
+                     forward ports)",
+                    BLOCKED_EGRESS.join(", ")
+                ));
+            }
+            // MXC isolates WSLC containers unless egress, ingress and host loopback are all
+            // allowed, which gives the container bridged networking.
+            return NetworkPolicy {
+                egress: Some(NetworkEgressPolicy { default: Some(NetworkAction::Allow), ..Default::default() }),
+                ingress: Some(NetworkIngressPolicy {
+                    default: Some(NetworkAction::Allow),
+                    host_loopback: Some(NetworkAction::Allow),
+                }),
+                runtime_config: None,
+            };
+        }
+        NetworkPolicy {
+            egress: Some(NetworkEgressPolicy {
+                default: Some(NetworkAction::Allow),
+                deny: Some(vec![NetworkRulePolicy {
+                    to: Some(BLOCKED_EGRESS.iter().map(|&cidr| NetworkPeerPolicy::new(cidr)).collect()),
+                    ports: None,
+                }]),
+                ..Default::default()
+            }),
+            ingress: Some(NetworkIngressPolicy {
+                default: Some(NetworkAction::Deny),
+                host_loopback: Some(NetworkAction::Deny),
+            }),
+            runtime_config: None,
+        }
     }
 
     /// The ports to forward. WSLC fails to start a container whose Windows port is taken, so

@@ -16,7 +16,8 @@
 //! it changes during a run, the changes are approved (after asking), the definition is
 //! rebuilt and the agent continues the conversation in a new container.
 //!
-//! [`Sandbox`] runs a container through `mxc_sdk`'s WSLC backend with full network access,
+//! [`Sandbox`] runs a container through `mxc_sdk`'s WSLC backend with network access (except
+//! to a hard-coded block list),
 //! sharing only the workspace, the definition's mounts and paths in the arguments, at their
 //! WSL location ([`paths::container_path`]: `C:\src\app` → `/mnt/c/src/app`). WSLC has no
 //! TTY yet, so [`Sandbox::run_interactive`] starts the agent under `agency-dev-container-pty-shim`, a
