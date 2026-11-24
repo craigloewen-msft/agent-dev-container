@@ -259,6 +259,13 @@ pub(crate) fn review(old: Option<&Source>, new: &Source, workspace: &Path) -> Ve
         let access = if *access == Access::ReadOnly { "read-only" } else { "read-write" };
         out.push(format!("note: shares host folder {} with the container ({access})", path.display()));
     }
+    let old_ports = old.and_then(|s| Config::from_source(s, workspace).ok()).map(|c| c.ports).unwrap_or_default();
+    for port in config.ports.iter().filter(|p| !old_ports.contains(p)) {
+        out.push(format!(
+            "note: forwards Windows {} to the container",
+            super::port_text(*port)
+        ));
+    }
     for (what, path) in config.build_inputs() {
         let path = paths::host_path(&path).map(PathBuf::from).unwrap_or(path);
         if !paths::is_within(config.workspace(), &path) {

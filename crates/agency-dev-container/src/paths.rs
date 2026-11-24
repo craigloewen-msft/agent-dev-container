@@ -3,10 +3,11 @@
 //!
 //! MXC mounts each shared host path at the WSL location for it (`C:\src\app` →
 //! `/mnt/c/src/app`), so the container sees only the shared folders and the directories
-//! leading to them.
+//! leading to them. Folders in a WSL distro (`\\wsl.localhost\Debian\home\me\app`) appear
+//! at their path in the distro (`/home/me/app`), served from the distro ([`crate::wsl`]).
 
 use crate::{Error, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How a shared host path is mounted into the container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -17,29 +18,32 @@ pub enum Access {
 }
 
 /// Where host `path` appears inside the container when it (or a folder containing it) is
-/// shared: `C:\src\app` → `/mnt/c/src/app`.
+/// shared: `C:\src\app` → `/mnt/c/src/app`, `\\wsl.localhost\Debian\home\me\app` →
+/// `/home/me/app`.
 ///
 /// Relative paths are resolved against the current directory, and existing paths are
 /// resolved to their real location (symlinks, junctions and letter case), matching how
-/// agency-dev-container mounts them. The path doesn't need to exist. Only paths on a drive letter can
-/// be shared, so UNC paths are an error.
+/// agency-dev-container mounts them. The path doesn't need to exist. Only paths on a drive letter or
+/// in a WSL distro can be shared, so other UNC paths are an error.
 pub fn container_path(path: impl AsRef<Path>) -> Result<String> {
     let host = host_path(path.as_ref())?;
-    Ok(drive_to_mnt(&host).expect("host_path only returns drive paths"))
+    Ok(to_container(&host).expect("host_path only returns mountable paths"))
 }
 
 /// The normalized host spelling agency-dev-container mounts `path` under: absolute, resolved to the
-/// real location when it exists, without a `\\?\` prefix, and on a drive letter.
+/// real location when it exists, without a `\\?\` prefix, and on a drive letter or in a WSL
+/// distro (as `\\wsl.localhost\<distro>\...`; a distro's `/mnt/<drive>` folders are given as
+/// the drive path they are).
 pub(crate) fn host_path(path: &Path) -> Result<String> {
     let absolute = std::path::absolute(path).map_err(|e| Error::io(format!("resolving {}", path.display()), e))?;
-    let absolute = strip_verbatim(&absolute.to_string_lossy()).to_string();
+    let absolute = normalize(&strip_verbatim(&absolute.to_string_lossy()));
     // Canonicalizing resolves links and the on-disk letter case, so different spellings of
     // one folder share one mount. A mapped network drive canonicalizes to a UNC path,
     // which can't be mounted, so keep the drive spelling then.
     let host = match std::fs::canonicalize(path) {
         Ok(real) => {
-            let real = strip_verbatim(&real.to_string_lossy()).to_string();
-            if drive_to_mnt(&real).is_some() {
+            let real = normalize(&strip_verbatim(&real.to_string_lossy()));
+            if to_container(&real).is_some() {
                 real
             } else {
                 absolute
@@ -47,19 +51,70 @@ pub(crate) fn host_path(path: &Path) -> Result<String> {
         }
         Err(_) => absolute,
     };
-    if drive_to_mnt(&host).is_none() {
+    if to_container(&host).is_none() {
         return Err(Error::Config(format!(
-            "{host} is not on a drive letter, so it can't be shared with the container"
+            "{host} is not on a drive letter or in a WSL distro, so it can't be shared with the container"
         )));
     }
     Ok(host)
 }
 
-fn strip_verbatim(path: &str) -> &str {
-    match path.strip_prefix(r"\\?\") {
-        Some(rest) if is_drive_path(rest) || rest.len() == 2 => rest,
-        _ => path,
+fn strip_verbatim(path: &str) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
     }
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) if is_drive_path(rest) || rest.len() == 2 => rest.to_string(),
+        _ => path.to_string(),
+    }
+}
+
+/// Spells a WSL path `\\wsl.localhost\<distro>\...` (also for `\\wsl$`), or, for a distro's
+/// `/mnt/<drive>/...`, as that drive path. Other paths are returned as they are.
+fn normalize(path: &str) -> String {
+    let Some((distro, linux)) = wsl_path(path) else {
+        return path.to_string();
+    };
+    let mut parts = linux.splitn(4, '/').skip(1);
+    if let (Some("mnt"), Some(drive)) = (parts.next(), parts.next()) {
+        if drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic() {
+            return format!(r"{}:\{}", drive.to_ascii_uppercase(), parts.next().unwrap_or("").replace('/', r"\"));
+        }
+    }
+    format!(r"\\wsl.localhost\{distro}{}", linux.replace('/', r"\"))
+}
+
+/// `\\wsl.localhost\<distro>\x\y` or `\\wsl$\<distro>\x\y` (either slash) → the distro and
+/// `/x/y`; `None` for other paths.
+pub(crate) fn wsl_path(path: &str) -> Option<(String, String)> {
+    let path = path.replace('/', r"\");
+    let lower = path.to_ascii_lowercase();
+    let rest = [r"\\wsl.localhost\", r"\\wsl$\"]
+        .iter()
+        .find(|prefix| lower.starts_with(*prefix))
+        .map(|prefix| &path[prefix.len()..])?;
+    let (distro, linux) = rest.split_once('\\').unwrap_or((rest, ""));
+    if distro.is_empty() {
+        return None;
+    }
+    let linux: Vec<&str> = linux.split('\\').filter(|c| !c.is_empty()).collect();
+    Some((distro.to_string(), format!("/{}", linux.join("/"))))
+}
+
+/// Where `path`, from a definition for host folder `workspace`, is on the host: for a
+/// workspace in a WSL distro, an absolute Linux path (`/home/me/x`) is in that distro.
+pub(crate) fn definition_path(path: &str, workspace: &Path) -> PathBuf {
+    match wsl_path(&workspace.to_string_lossy()) {
+        Some((distro, _)) if path.starts_with('/') => {
+            PathBuf::from(format!(r"\\wsl.localhost\{distro}{}", path.replace('/', r"\")))
+        }
+        _ => PathBuf::from(path),
+    }
+}
+
+/// Where normalized host path `host` appears in the container; `None` if it can't be shared.
+fn to_container(host: &str) -> Option<String> {
+    drive_to_mnt(host).or_else(|| wsl_path(host).map(|(_, linux)| linux))
 }
 
 /// `C:\x\y` (or `C:/x/y`) → `/mnt/c/x/y`; `None` unless `path` starts with a drive letter.
@@ -95,7 +150,7 @@ pub(crate) fn translate_args<S: AsRef<str>>(argv: &[S]) -> Result<(Vec<String>, 
         if Path::new(&host).exists() {
             mounts.push(host.clone());
         }
-        Ok(drive_to_mnt(&host).expect("host_path only returns drive paths"))
+        Ok(to_container(&host).expect("host_path only returns mountable paths"))
     };
     for arg in argv {
         let arg = arg.as_ref();
@@ -170,10 +225,14 @@ pub(crate) fn is_within(outer: &Path, inner: &Path) -> bool {
     contains(&outer.to_string_lossy(), &inner.to_string_lossy())
 }
 
-/// Whether `outer` is `inner` or one of its ancestors (case-insensitive, per component).
+/// Whether `outer` is `inner` or one of its ancestors (per component; case-insensitive
+/// except in WSL distros, whose files are case-sensitive).
 fn contains(outer: &str, inner: &str) -> bool {
+    let fold = wsl_path(outer).is_none() && wsl_path(inner).is_none();
     let mut inner = components(inner);
-    components(outer).all(|o| inner.next().is_some_and(|i| o.to_lowercase() == i.to_lowercase()))
+    components(outer).all(|o| {
+        inner.next().is_some_and(|i| if fold { o.to_lowercase() == i.to_lowercase() } else { o == i })
+    })
 }
 
 fn same_path(a: &str, b: &str) -> bool {

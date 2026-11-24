@@ -1,9 +1,11 @@
 use crate::config::HostConfig;
 use crate::devcontainer::Messages;
 use crate::git;
+use crate::nfs;
 use crate::paths::{self, Access, MountSet};
 use crate::progress::{self, Bar};
 use crate::shim;
+use crate::wsl;
 use crate::{Error, Result};
 use mxc_sdk::v1::{
     self, configs::WslcConfig, ContainerRequest, Containment, FilesystemPolicy, NetworkAction,
@@ -27,17 +29,19 @@ fn absolute(path: &Path) -> Result<String> {
 /// [`working_dir`](Self::working_dir) and [`share`](Self::share) to share folders. A
 /// shared host path appears at its WSL location (`C:\src\app` → `/mnt/c/src/app`, see
 /// [`container_path`](crate::paths::container_path)), and the container sees only the shared
-/// paths and the directories leading to them. When anything is shared, git in the
+/// paths and the directories leading to them. Folders in a WSL distro appear at their path in
+/// the distro, served from it over NFS ([`wsl`]). When anything is shared, git in the
 /// container is configured for it: `GIT_CONFIG_*` variables mark all repositories safe
 /// (shared files appear owned by root, which git would otherwise refuse as "dubious
-/// ownership") and copy the host git's `core.autocrlf`, so CRLF checkouts made by Git for
-/// Windows don't show up as modified.
+/// ownership") and copy the host git's `core.autocrlf` (the distro's for a working directory
+/// in a distro), so CRLF checkouts made by Git for Windows don't show up as modified.
 #[derive(Debug, Clone)]
 pub struct Sandbox {
     image: String,
     image_tar: Option<PathBuf>,
     working_dir: Option<PathBuf>,
     shares: Vec<(PathBuf, Access)>,
+    ports: Vec<(u16, u16)>,
     env: Vec<(String, String)>,
     name: Option<String>,
     configs: Vec<HostConfig>,
@@ -72,6 +76,21 @@ pub(crate) struct Starting {
     new_store: bool,
 }
 
+/// What a run needs besides its MXC request, from [`Sandbox::build_request`]: its NFS mounts,
+/// made once MXC has started it ([`Run::mount`]), and what keeps the distros serving them
+/// running until it's dropped.
+pub(crate) struct Run {
+    nfs: Option<nfs::Mounts>,
+    _served: wsl::Served,
+}
+
+impl Run {
+    /// Makes the run's NFS mounts in its started container.
+    pub(crate) fn mount(&self) -> Result<()> {
+        self.nfs.as_ref().map_or(Ok(()), nfs::Mounts::mount)
+    }
+}
+
 impl Starting {
     /// Reports that the container started.
     pub(crate) fn started(self) {
@@ -93,6 +112,7 @@ impl Sandbox {
             image_tar: None,
             working_dir: None,
             shares: Vec::new(),
+            ports: Vec::new(),
             env: Vec::new(),
             name: None,
             configs: Vec::new(),
@@ -114,18 +134,35 @@ impl Sandbox {
         self
     }
 
-    /// Reports that `request` is about to start; [`Starting::started`] reports it started.
-    pub(crate) fn announce(&self, request: &ContainerRequest) -> Option<Starting> {
+    /// Reports that `request` (with `run`'s NFS mounts) is about to start; [`Starting::started`]
+    /// reports it started.
+    pub(crate) fn announce(&self, request: &ContainerRequest, run: &Run) -> Option<Starting> {
         let messages = self.messages.clone()?;
         if let Some(fs) = &request.filesystem {
             let shim = paths::host_path(&shim::dir()).unwrap_or_default();
+            let nfs = run.nfs.as_ref().map_or(&[][..], nfs::Mounts::mounts);
             let shares: Vec<String> = fs
                 .readwrite_paths
                 .iter()
                 .map(|p| format!("{p} (read-write)"))
                 .chain(fs.readonly_paths.iter().filter(|p| **p != shim).map(|p| format!("{p} (read-only)")))
+                .chain(nfs.iter().map(|m| {
+                    format!("{} (WSL, {})", m.container_path, if m.read_only { "read-only" } else { "read-write" })
+                }))
                 .collect();
-            messages.info(&format!("Sharing {}", shares.join(", ")));
+            if !shares.is_empty() {
+                messages.info(&format!("Sharing {}", shares.join(", ")));
+            }
+        }
+        if let Containment::Wslc(WslcConfig { port_mappings, .. }) = &request.containment {
+            if !port_mappings.is_empty() {
+                let ports: Vec<String> =
+                    port_mappings.iter().map(|p| crate::devcontainer::port_text(*p)).collect();
+                messages.info(&format!(
+                    "Forwarding {} (servers in the container must listen on 0.0.0.0, e.g. vite --host)",
+                    ports.join(", ")
+                ));
+            }
         }
         if let Some(start) = &self.start_message {
             messages.info(start);
@@ -197,6 +234,15 @@ impl Sandbox {
         self
     }
 
+    /// Forwards Windows `127.0.0.1:windows` to the container's port `container` (MXC's port
+    /// mappings). Like Docker's `-p`, this reaches servers listening on all the container's
+    /// interfaces (`0.0.0.0`), not ones listening on its `localhost` only. Fixed when an
+    /// agent's container is created.
+    pub fn forward_port(mut self, windows: u16, container: u16) -> Self {
+        self.ports.push((windows, container));
+        self
+    }
+
     /// Import the image from a `docker save`/`wslc save` tar when it isn't cached yet.
     ///
     /// If `image` is already cached the tar is not re-imported, so give each build a
@@ -209,8 +255,13 @@ impl Sandbox {
     /// Builds the MXC request that runs `command` (a POSIX `sh -c` command line, started by
     /// the PTY shim), with the configured shares and working directory, also sharing
     /// `extra_rw` (normalized host paths) read-write and agency-dev-container's PTY-shim directory
-    /// read-only.
-    pub(crate) fn build_request(&self, command: impl Into<String>, extra_rw: &[String]) -> Result<ContainerRequest> {
+    /// read-only. Shares in WSL distros are served from them ([`wsl::serve`]) and mounted over
+    /// NFS ([`nfs`]): the returned [`Run`] mounts them once MXC has started the run.
+    pub(crate) fn build_request(
+        &self,
+        command: impl Into<String>,
+        extra_rw: &[String],
+    ) -> Result<(ContainerRequest, Run)> {
         if self.image.trim().is_empty() {
             return Err(Error::Config("an image is required".into()));
         }
@@ -248,9 +299,49 @@ impl Sandbox {
         if !self.configs.is_empty() || !self.setup.is_empty() {
             command = prelude(&links) + &self.setup + &command;
         }
+        let shared = !mounts.is_empty();
+        mounts.add(paths::host_path(&shim::dir())?, Access::ReadOnly);
+        let (readwrite_paths, readonly_paths) = mounts.into_lists();
+        let in_wsl = |p: &String| paths::wsl_path(p).is_some();
+        let wsl_shares: Vec<(String, Access)> = readwrite_paths
+            .iter()
+            .filter(|p| in_wsl(p))
+            .map(|p| (p.clone(), Access::ReadWrite))
+            .chain(readonly_paths.iter().filter(|p| in_wsl(p)).map(|p| (p.clone(), Access::ReadOnly)))
+            .collect();
+        let (readwrite_paths, readonly_paths): (Vec<_>, Vec<_>) = (
+            readwrite_paths.into_iter().filter(|p| !in_wsl(p)).collect(),
+            readonly_paths.into_iter().filter(|p| !in_wsl(p)).collect(),
+        );
+        // MXC takes a Windows working directory, so a distro one is changed to by the command.
+        let wsl_working_directory = working_directory.as_deref().and_then(paths::wsl_path).map(|(_, linux)| linux);
+        let served = if wsl_shares.is_empty() && wsl_working_directory.is_none() {
+            wsl::Served::default()
+        } else {
+            wsl::serve(&wsl_shares, working_directory.as_deref().filter(|_| wsl_working_directory.is_some()))?
+        };
+        if let Some(linux) = &wsl_working_directory {
+            command = format!("cd {} || exit 1; ", shim::quote(linux)) + &command;
+            working_directory = None;
+        }
+        // MXC names the run's session after its container, which the mounts are made through,
+        // so a temporary run gets a name too.
+        let mut container_name = None;
+        let mounting = (!served.mounts.is_empty()).then(|| {
+            let session = self.name.clone().unwrap_or_else(|| container_name.insert(nfs::run_name()).clone());
+            nfs::Mounts::new(session, served.mounts.clone())
+        });
+        if let Some(mounting) = &mounting {
+            command = mounting.wait() + &command;
+        }
         let mut git_env = Vec::new();
-        if !mounts.is_empty() {
-            git_env = git::environment(self.working_dir.as_deref());
+        if shared {
+            let autocrlf = if wsl_working_directory.is_some() {
+                served.autocrlf.clone()
+            } else {
+                git::host_autocrlf(self.working_dir.as_deref())
+            };
+            git_env = git::environment(autocrlf);
         }
         let mut environment = Vec::new();
         for (key, value) in self.image_env.iter().chain(&git_env).chain(&config_env).chain(&self.env) {
@@ -258,20 +349,17 @@ impl Sandbox {
             environment.push((key.clone(), value.clone()));
         }
         let mut request = ContainerRequest::new(command);
+        request.container_name = container_name;
         request.working_directory = working_directory;
         if !environment.is_empty() {
             request.environment = Some(environment);
         }
-        mounts.add(paths::host_path(&shim::dir())?, Access::ReadOnly);
-        if !mounts.is_empty() {
-            let (readwrite_paths, readonly_paths) = mounts.into_lists();
-            request.filesystem = Some(FilesystemPolicy {
-                readwrite_paths,
-                readonly_paths,
-                denied_paths: Vec::new(),
-                clear_policy_on_exit: None,
-            });
-        }
+        request.filesystem = Some(FilesystemPolicy {
+            readwrite_paths,
+            readonly_paths,
+            denied_paths: Vec::new(),
+            clear_policy_on_exit: None,
+        });
         // Full network: MXC isolates WSLC containers unless egress, ingress and host
         // loopback are all allowed, which gives the container bridged networking.
         request.network = Some(NetworkPolicy {
@@ -286,9 +374,35 @@ impl Sandbox {
             image: self.image.clone(),
             image_tar_path,
             name: self.name.clone(),
+            port_mappings: self.port_mappings()?,
             ..Default::default()
         });
-        Ok(request)
+        Ok((request, Run { nfs: mounting, _served: served }))
+    }
+
+    /// The ports to forward. WSLC fails to start a container whose Windows port is taken, so
+    /// that's checked first: a temporary container goes without the port, and an agent's
+    /// container (whose ports are fixed) doesn't start.
+    fn port_mappings(&self) -> Result<Vec<(u16, u16)>> {
+        let mut mappings = Vec::new();
+        for &(windows, container) in &self.ports {
+            if std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, windows)).is_ok() {
+                mappings.push((windows, container));
+                continue;
+            }
+            let busy = format!("Windows port {windows} is in use (by another dev container or a program)");
+            match (&self.name, &self.messages) {
+                (Some(name), _) => {
+                    return Err(Error::Agent(format!(
+                        "{busy}, and container {name} forwards it (the definition's forwardPorts or \
+                         appPort); stop what uses it and run again"
+                    )))
+                }
+                (None, Some(messages)) => messages.warn(&format!("{busy}; not forwarding it")),
+                (None, None) => {}
+            }
+        }
+        Ok(mappings)
     }
 
     /// Explains MXC's "created with different settings" for an agent's container in agent
@@ -306,8 +420,8 @@ impl Sandbox {
             .filter(|l| !l.is_empty())
             .collect();
         Error::Agent(format!(
-            "agent dev container '{name}' was created with different shares ({}). Its shares are fixed when \
-             it's created: add folders to the definition's mounts (which recreates it), run with --rebuild, \
+            "agent dev container '{name}' was created with different shares or ports ({}). They're fixed when \
+             it's created: change the definition's mounts or forwardPorts (which recreates it), run with --rebuild, \
              or use --temporary",
             differences.join("; ")
         ))

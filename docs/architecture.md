@@ -20,6 +20,10 @@ protocol over MXC's stdin and stdout pipes: `DATA`, `RESIZE{cols,rows}` and `EOF
 | `crates/devcontainer-spec` | `devcontainer.json` and Features: parsing, ordering, merging, feature build (engine-independent) |
 | `crates/agency-dev-container-protocol` | Framing codec shared by the host and the shim |
 | `crates/agency-dev-container-pty-shim` | In-container PTY helper, built and embedded by `crates/agency-dev-container/build.rs` |
+| `third_party/wslc-remote` | [WSLc-remote](https://github.com/craigloewen-msft/WSLc-remote) (git subtree), installed in WSL distros to serve their folders over NFS; see [wsl.md](wsl.md) |
+| `scripts/install-wsl.sh`, `scripts/wsl/` | The WSL installer and launcher |
+
+To update WSLc-remote: `git subtree pull --prefix third_party/wslc-remote https://github.com/craigloewen-msft/WSLc-remote main --squash`.
 
 ## Host folders
 
@@ -39,4 +43,5 @@ Everything is under `%LOCALAPPDATA%\agency-dev-container\`:
 * MXC's default store allows **one live session at a time**. A concurrent run fails with a
   sharing violation (`0x80070020`). The same happens for up to a minute after a crashed
   run, until WSLC reaps its session.
-* Windows/x64 hosts only. Containers run x86-64 Linux images.
+* Windows/x64 hosts only. Containers run x86-64 Linux images. From a WSL distro, the
+  Windows exe runs through interop ([wsl.md](wsl.md)).

@@ -39,11 +39,13 @@ mod devcontainer;
 mod error;
 mod git;
 mod interactive;
+mod nfs;
 mod paths;
 mod progress;
 mod sandbox;
 mod shim;
 mod supported;
+mod wsl;
 
 use agents::{AgentArgs, Agents, Session};
 use anyhow::{bail, Context};
@@ -248,11 +250,18 @@ fn run_in(agent: &Supported, session: &Session, cwd: &Path, shell: bool, args: V
 /// Tells the agent about its dev container definition, so it can change its own environment.
 fn hint(session: &Session) -> Result<String> {
     let config = paths::container_path(session.dev_container().config())?;
+    let in_wsl = paths::wsl_path(&session.dev_container().config().to_string_lossy()).is_some();
+    let mounts = if in_wsl {
+        "mounts (type=bind, source = a path in this WSL distro, target = the same path; Windows folders as \
+         source /mnt/<drive>/..., target the same)"
+    } else {
+        "mounts (type=bind, source = Windows path, target = its /mnt/<drive>/... path)"
+    };
     Ok(format!(
         "You run in a dev container defined by {config} (also in ${CONFIG_ENV}), a standard devcontainer.json. \
          Packages you install directly last only until the container is recreated. To change your environment \
-         for good, edit that file: features or postCreateCommand for tools, mounts (type=bind, source = Windows \
-         path, target = its /mnt/<drive>/... path) for other host folders. When you exit, the user is shown the \
+         for good, edit that file: features or postCreateCommand for tools, {mounts} for other host folders. \
+         When you exit, the user is shown the \
          changes and asked to approve them (nothing in the file is used until they do) and to recreate the \
          container, and this conversation continues in it. Tell the user when you've changed it."
     ))

@@ -37,9 +37,15 @@ impl Sandbox {
         let (argv, arg_mounts) = paths::translate_args(argv)?;
         let shim = shim::install()?;
         let command = shim::command(&shim, &argv, cols, rows, TERM)?;
-        let request = self.build_request(command, &arg_mounts)?;
-        let starting = self.announce(&request);
+        let (request, run) = self.build_request(command, &arg_mounts)?;
+        let starting = self.announce(&request, &run);
         let mut process = mxc_sdk::v1::spawn(request, Default::default()).map_err(|e| self.mxc_error(e))?;
+        // The command waits for these.
+        if let Err(e) = run.mount() {
+            let _ = process.kill();
+            let _ = process.wait();
+            return Err(e);
+        }
         if let Some(starting) = starting {
             starting.started();
         }

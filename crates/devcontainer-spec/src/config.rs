@@ -99,7 +99,7 @@ pub fn create_config(folder: &Path, contents: &str) -> Result<PathBuf> {
 
 /// A `devcontainer.json` with its variables substituted.
 ///
-/// The properties that need typed access are fields; the rest of the spec (ports, Compose,
+/// The properties that need typed access are fields; the rest of the spec (Compose,
 /// `runArgs`, ...) is kept in [`other`](Self::other), along with unknown properties.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -121,6 +121,10 @@ pub struct DevContainerConfig {
     pub remote_user: Option<String>,
     pub workspace_folder: Option<String>,
     pub mounts: Vec<Mount>,
+    /// Ports to forward: container ports (`3000`) or `"host:port"` strings.
+    pub forward_ports: Vec<Value>,
+    /// Ports to publish: a port, a `"host:container"` string, or a list of them.
+    pub app_port: Option<Value>,
     pub initialize_command: Option<LifecycleCommand>,
     pub on_create_command: Option<LifecycleCommand>,
     pub update_content_command: Option<LifecycleCommand>,

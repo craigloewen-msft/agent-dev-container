@@ -62,8 +62,8 @@ are. So the version that runs is always one you approved:
 * The review lists each changed property (`+` added, `-` removed, `~` changed), with
   variables as written, so environment variables show by name, never by value; then the
   changed Dockerfile lines; then notes: which Windows environment variables it reads (new
-  ones marked), which host folders it newly shares, and build inputs outside the
-  workspace. Comments and formatting don't count as changes.
+  ones marked), which host folders it newly shares, which ports it newly forwards, and build
+  inputs outside the workspace. Comments and formatting don't count as changes.
 * A definition you didn't write (e.g. one committed to a repository you cloned) is
   reviewed in full before its first run.
 * `--rebuild` rebuilds the approved version. To forget approvals, delete the folder.
@@ -78,13 +78,15 @@ are. So the version that runs is always one you approved:
 | `features` | OCI (`ghcr.io/...`) and local (`./x`) features, installed in `installsAfter`/`dependsOn` order with options as env |
 | `containerEnv`, `remoteEnv` | Process environment; image metadata (`devcontainer.metadata` label) merges first |
 | `containerUser`, `remoteUser` | The user everything runs as (the image's last `USER`) |
-| `mounts` with `type=bind` | Extra shares: `source` is the Windows path, `target` must be its WSL path (`/mnt/d/...`); `readonly` works |
+| `mounts` with `type=bind` | Extra shares: `source` is the Windows path, `target` must be its WSL path (`/mnt/d/...`); `readonly` works. In a [WSL distro](wsl.md) workspace, a Linux `source` is a distro folder and `target` must be the same path |
 | `onCreateCommand`, `updateContentCommand`, `postCreateCommand` | Once per container, in the workspace; a failure stops the run |
+| `forwardPorts`, `appPort` | Windows `127.0.0.1:<port>` forwards to the container's port (MXC port mappings, TCP). `appPort` takes Docker's `windows:container` form. Like Docker's `-p`, only servers listening on `0.0.0.0` are reachable, so start dev servers with e.g. `vite --host`. An agent's ports are fixed when its container is created, so changing them recreates it. If a port is already in use on Windows, an agent's container doesn't start; a `--temporary` run goes without that port. From a WSL distro, `localhost:<port>` reaches it only with mirrored networking; use a Windows browser otherwise |
 | `postStartCommand`, `postAttachCommand` | Every run; a failure warns |
 | Variables | `${localWorkspaceFolder}`, `${containerWorkspaceFolder}`, their `Basename`s, `${localEnv:X}`, `${containerEnv:X}`, `${devcontainerId}` |
 
 Warned about and ignored: `initializeCommand` (never runs on the host), `runArgs`,
-`privileged`, `capAdd`, `securityOpt`, `init`, ports, `workspaceMount`, a different
+`privileged`, `capAdd`, `securityOpt`, `init`, `portsAttributes`, other hosts' ports in
+`forwardPorts`, `workspaceMount`, a different
 `workspaceFolder`, volume mounts, feature container settings. Compose definitions fail.
 Parsing, features and merging come from the [`devcontainer-spec`](../crates/devcontainer-spec)
 crate.

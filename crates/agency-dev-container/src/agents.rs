@@ -421,7 +421,9 @@ impl Agents {
         let containers = list_containers()?;
         let container = Self::container_name(name);
         let has_container = containers.iter().any(|c| c.name == container);
-        let info = match self.read_record(name)? {
+        let record = self.read_record(name)?;
+        let wsl_shares = record.as_ref().map(|r| r.dev_container.wsl_shares()).unwrap_or_default();
+        let info = match record {
             Some(record) => self.info(name, record, &containers, true),
             None if has_container => AgentInfo {
                 name: name.to_string(),
@@ -441,7 +443,25 @@ impl Agents {
         }
         remove_file(&self.record_path(name))?;
         drop(lock);
+        self.unserve(name, wsl_shares);
         Ok(info)
+    }
+
+    /// Stops serving deleted agent `name`'s folders in WSL distros (`shares`), except those
+    /// another agent shares too.
+    fn unserve(&self, name: &str, mut shares: Vec<(String, Access)>) {
+        if shares.is_empty() {
+            return;
+        }
+        for other in self.list().unwrap_or_default().into_iter().filter(|a| a.name != name) {
+            if let Ok(Some(record)) = self.read_record(&other.name) {
+                let used = record.dev_container.wsl_shares();
+                shares.retain(|share| !used.contains(share));
+            }
+        }
+        for failure in crate::wsl::unserve(&shares) {
+            self.messages.warn(&failure);
+        }
     }
 
     /// The agents as a text table (one line per agent, with a header), or `None` when there

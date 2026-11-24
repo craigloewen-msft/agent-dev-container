@@ -6,6 +6,7 @@ use super::approval::{Dockerfile, Source};
 use crate::paths::{self, Access};
 use crate::{Error, Result};
 use devcontainer_spec::{DevContainerConfig, Variables};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// A workspace's dev container definition.
@@ -15,6 +16,8 @@ pub struct Config {
     workspace: PathBuf,
     pub(crate) spec: DevContainerConfig,
     pub(crate) shares: Vec<(PathBuf, Access)>,
+    /// Ports forwarded from Windows `localhost`, as `(windows port, container port)`, sorted.
+    pub(crate) ports: Vec<(u16, u16)>,
     /// The approved Dockerfile, when the definition came from a [`Source`].
     dockerfile: Option<Dockerfile>,
     warnings: Vec<String>,
@@ -35,9 +38,19 @@ impl Config {
     }
 
     /// Writes `contents` as the definition of `workspace` at `.devcontainer\devcontainer.json`,
-    /// unless the folder already has one, and returns its path.
+    /// unless the folder already has one, and returns its path. In a WSL distro it's written
+    /// as the distro user, so it's theirs to edit.
     pub fn create(workspace: &Path, contents: &str) -> Result<PathBuf> {
-        Ok(devcontainer_spec::create_config(workspace, contents)?)
+        let host = paths::host_path(workspace)?;
+        if paths::wsl_path(&host).is_none() {
+            return Ok(devcontainer_spec::create_config(workspace, contents)?);
+        }
+        if let Some(existing) = devcontainer_spec::find_config(workspace) {
+            return Ok(existing);
+        }
+        let path = devcontainer_spec::default_config_path(workspace);
+        crate::wsl::create_file(&paths::host_path(&path)?, contents)?;
+        Ok(path)
     }
 
     /// The definition (and Dockerfile) of `source`, for host folder `workspace`. The image is
@@ -97,20 +110,22 @@ impl Config {
                 warn(format!("mount at {target} is not a bind mount; only bind mounts are supported, ignored"));
                 continue;
             };
-            let source = PathBuf::from(paths::host_path(Path::new(source))?);
+            let source = PathBuf::from(paths::host_path(&paths::definition_path(source, &workspace))?);
             if !source.exists() {
                 return Err(invalid(format!("mount source {} does not exist", source.display())));
             }
             let at = paths::container_path(&source)?;
             if target.trim_end_matches('/') != at {
                 warn(format!(
-                    "mount {} is at {at}, not {target} (MXC shares host folders at their WSL path)",
+                    "mount {} is at {at}, not {target} (MXC shares host folders at their WSL path, and \
+                     folders in a WSL distro at their path in it)",
                     source.display()
                 ));
             }
             shares.push((source, if mount.read_only { Access::ReadOnly } else { Access::ReadWrite }));
         }
-        Ok(Config { path: path.to_path_buf(), workspace, spec, shares, dockerfile: None, warnings })
+        let ports = ports(&spec, &mut warn).map_err(invalid)?;
+        Ok(Config { path: path.to_path_buf(), workspace, spec, shares, ports, dockerfile: None, warnings })
     }
 
     /// The Dockerfile the base image is built from, if any: its path and the text to build
@@ -163,4 +178,74 @@ impl Config {
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
+}
+
+/// `spec`'s `forwardPorts` and `appPort`, as `(windows port, container port)`, sorted. Both
+/// forward from Windows `localhost` to the container's `localhost`. Forms MXC can't forward
+/// (another host's port, UDP) are passed to `warn` and ignored.
+fn ports(spec: &DevContainerConfig, warn: &mut impl FnMut(String)) -> std::result::Result<Vec<(u16, u16)>, String> {
+    let port = |text: &str| text.trim().parse::<u16>().ok().filter(|p| *p != 0);
+    let is_local = |host: &str| matches!(host, "localhost" | "127.0.0.1");
+    let mut ports = Vec::new();
+    for entry in &spec.forward_ports {
+        let text = match entry {
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => s.clone(),
+            other => return Err(format!("forwardPorts: invalid entry {other}")),
+        };
+        let number = match text.rsplit_once(':') {
+            None => text.as_str(),
+            Some((host, number)) if is_local(host) => number,
+            Some(_) => {
+                warn(format!(
+                    "forwardPorts entry {text} is another host's port (a Docker Compose service); only the \
+                     container's own ports are forwarded, ignored"
+                ));
+                continue;
+            }
+        };
+        let number = port(number).ok_or_else(|| format!("forwardPorts: invalid port {text}"))?;
+        ports.push((number, number));
+    }
+    let app_ports = match &spec.app_port {
+        None => Vec::new(),
+        Some(Value::Array(entries)) => entries.clone(),
+        Some(entry) => vec![entry.clone()],
+    };
+    for entry in app_ports {
+        let text = match &entry {
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => s.clone(),
+            other => return Err(format!("appPort: invalid entry {other}")),
+        };
+        // Docker's `-p` form: `[address:]windows:container[/protocol]`.
+        let (spec, protocol) = text.split_once('/').unwrap_or((&text, "tcp"));
+        if !protocol.eq_ignore_ascii_case("tcp") {
+            warn(format!("appPort {text}: only TCP ports are forwarded, ignored"));
+            continue;
+        }
+        let parts: Vec<&str> = spec.split(':').collect();
+        let (windows, container) = match parts[..] {
+            [number] => (number, number),
+            [windows, container] => (windows, container),
+            [address, windows, container] if is_local(address) => (windows, container),
+            _ => {
+                warn(format!("appPort {text}: ports are forwarded on Windows localhost only, ignored"));
+                continue;
+            }
+        };
+        match (port(windows), port(container)) {
+            (Some(windows), Some(container)) => ports.push((windows, container)),
+            _ => return Err(format!("appPort: invalid port {text}")),
+        }
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    if let Some(w) = ports.windows(2).find(|w| w[0].0 == w[1].0) {
+        return Err(format!(
+            "Windows port {} is forwarded to container ports {} and {}; forward it to one",
+            w[0].0, w[0].1, w[1].1
+        ));
+    }
+    Ok(ports)
 }

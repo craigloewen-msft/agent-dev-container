@@ -105,6 +105,9 @@ pub struct DevContainer {
     workspace: PathBuf,
     config: PathBuf,
     shares: Vec<(PathBuf, Access)>,
+    /// `(windows port, container port)` forwards; agents recorded before ports had none.
+    #[serde(default)]
+    ports: Vec<(u16, u16)>,
     create_commands: Vec<Command>,
     start_commands: Vec<Command>,
 }
@@ -132,6 +135,7 @@ pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContai
         workspace: config.workspace().to_path_buf(),
         config: config.path().to_path_buf(),
         shares: config.shares.clone(),
+        ports: config.ports.clone(),
         create_commands,
         start_commands,
     })
@@ -148,6 +152,30 @@ impl DevContainer {
         &self.config
     }
 
+    /// The folders in WSL distros its containers share (as normalized host paths), which are
+    /// served from the distros ([`crate::wsl`]).
+    pub(crate) fn wsl_shares(&self) -> Vec<(String, Access)> {
+        let mut mounts = paths::MountSet::default();
+        let mut add = |path: &Path, access| {
+            if let Ok(host) = paths::host_path(path) {
+                mounts.add(host, access);
+            }
+        };
+        add(&self.workspace, Access::ReadWrite);
+        for (path, access) in &self.shares {
+            add(path, *access);
+        }
+        if let Some(dir) = self.config.parent().filter(|_| !self.config.starts_with(&self.workspace)) {
+            add(dir, Access::ReadOnly);
+        }
+        let (rw, ro) = mounts.into_lists();
+        rw.into_iter()
+            .map(|p| (p, Access::ReadWrite))
+            .chain(ro.into_iter().map(|p| (p, Access::ReadOnly)))
+            .filter(|(p, _)| paths::wsl_path(p).is_some())
+            .collect()
+    }
+
     /// A sandbox running it, in container `name` (or a fresh one), starting in `cwd` when
     /// that's inside the workspace and in the workspace otherwise.
     pub(crate) fn sandbox(&self, cwd: &Path, name: Option<&str>) -> Result<Sandbox> {
@@ -160,6 +188,9 @@ impl DevContainer {
             .working_dir(start);
         for (path, access) in &self.shares {
             sandbox = sandbox.share(path, *access);
+        }
+        for (windows, container) in &self.ports {
+            sandbox = sandbox.forward_port(*windows, *container);
         }
         if !self.config.starts_with(&self.workspace) {
             if let Some(dir) = self.config.parent() {
@@ -227,6 +258,12 @@ pub(crate) fn changes(old: &DevContainer, new: &DevContainer) -> Vec<String> {
     if old.workspace != new.workspace {
         out.push(format!("workspace {} -> {}", old.workspace.display(), new.workspace.display()));
     }
+    for port in new.ports.iter().filter(|p| !old.ports.contains(p)) {
+        out.push(format!("+ forward {}", port_text(*port)));
+    }
+    for port in old.ports.iter().filter(|p| !new.ports.contains(p)) {
+        out.push(format!("- forward {}", port_text(*port)));
+    }
     if old.image != new.image {
         out.push(format!("image {} -> {} (image, Dockerfile, features or user changed)", old.image, new.image));
     }
@@ -234,4 +271,13 @@ pub(crate) fn changes(old: &DevContainer, new: &DevContainer) -> Vec<String> {
         out.push("create commands changed (onCreateCommand, updateContentCommand, postCreateCommand)".into());
     }
     out
+}
+
+/// A forwarded port, e.g. `localhost:3000` or `localhost:8080 -> container port 80`.
+pub(crate) fn port_text((windows, container): (u16, u16)) -> String {
+    if windows == container {
+        format!("localhost:{windows}")
+    } else {
+        format!("localhost:{windows} -> container port {container}")
+    }
 }

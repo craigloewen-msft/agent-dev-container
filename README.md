@@ -50,5 +50,9 @@ Copy-Item target\release\wslcsdk.dll $env:USERPROFILE\.cargo\bin\
 `agency-dev-container.exe` needs `wslcsdk.dll` next to it (the build stages it into `target\<profile>\`).
 Images are built on first run.
 
+**From a WSL distro**, after installing on Windows, run `bash scripts/install-wsl.sh` in the
+distro (or `curl | bash` it): `agency-dev-container` then works there too, on distro folders
+as well as `/mnt/c`. See [docs/wsl.md](docs/wsl.md).
+
 [`crates/devcontainer-spec`](crates/devcontainer-spec) is a standalone `devcontainer.json` and
 Features library, usable without agency-dev-container.

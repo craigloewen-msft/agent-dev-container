@@ -29,6 +29,8 @@ container sees only the shared paths and the directories leading to them.
   ownership"), and Git for Windows usually checks out CRLF line endings, so agency-dev-container sets
   `GIT_CONFIG_*` variables that mark every repository safe and copy the host's
   `core.autocrlf`.
-* Only paths on a drive letter can be shared. UNC paths (`\\server\share`) fail.
+* Only paths on a drive letter can be shared. UNC paths (`\\server\share`) fail, except
+  folders in WSL distros (`\\wsl.localhost\<distro>\...`), which are shared over NFS at
+  their Linux path: see [wsl.md](wsl.md).
 * Shared folders keep Windows semantics: names are case-insensitive, and host files
   appear as `root`, mode `777`.
