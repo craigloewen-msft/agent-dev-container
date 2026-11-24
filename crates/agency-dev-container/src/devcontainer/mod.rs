@@ -4,9 +4,8 @@
 //! A [`Config`] (the definition, checked against what MXC can do) is built into a
 //! [`DevContainer`]: the image (the definition's image or Dockerfile, plus its features),
 //! and everything needed to run it — environment, shares, lifecycle commands.
-//! [`agents`](crate::agents) keeps one long-lived container per workspace from it and
-//! recreates the container when the definition changes. A definition is only built once
-//! the user approved it ([`approval`]).
+//! [`agents`](crate::agents) runs a fresh container from it for every run. A definition is
+//! only built once the user approved it ([`approval`]).
 
 pub(crate) mod approval;
 mod build;
@@ -20,16 +19,12 @@ use crate::shim::quote;
 use crate::{Result, Sandbox};
 use devcontainer_spec::LifecycleStage;
 use owo_colors::OwoColorize;
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Set in every dev container to the container path of its definition, so the agent can
 /// find (and propose changes to) its own environment.
 pub const CONFIG_ENV: &str = "AGENCY_DEV_CONTAINER_CONFIG";
-
-/// Where a container records that its create commands ran.
-const CREATED_MARKER: &str = "$HOME/.local/state/agency-dev-container/devcontainer-created";
 
 /// `%LOCALAPPDATA%\agency-dev-container`.
 pub(crate) fn data_dir() -> PathBuf {
@@ -85,15 +80,14 @@ pub(crate) struct BuildOptions<'a> {
 }
 
 /// A lifecycle command and the stage (e.g. `postCreateCommand`) it's from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Command {
     stage: String,
     command: String,
 }
 
 /// A built dev container definition: what a container needs to run it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DevContainer {
     image: String,
     image_tar: PathBuf,
@@ -105,8 +99,7 @@ pub struct DevContainer {
     workspace: PathBuf,
     config: PathBuf,
     shares: Vec<(PathBuf, Access)>,
-    /// `(windows port, container port)` forwards; agents recorded before ports had none.
-    #[serde(default)]
+    /// `(windows port, container port)` forwards.
     ports: Vec<(u16, u16)>,
     create_commands: Vec<Command>,
     start_commands: Vec<Command>,
@@ -152,33 +145,9 @@ impl DevContainer {
         &self.config
     }
 
-    /// The folders in WSL distros its containers share (as normalized host paths), which are
-    /// served from the distros ([`crate::wsl`]).
-    pub(crate) fn wsl_shares(&self) -> Vec<(String, Access)> {
-        let mut mounts = paths::MountSet::default();
-        let mut add = |path: &Path, access| {
-            if let Ok(host) = paths::host_path(path) {
-                mounts.add(host, access);
-            }
-        };
-        add(&self.workspace, Access::ReadWrite);
-        for (path, access) in &self.shares {
-            add(path, *access);
-        }
-        if let Some(dir) = self.config.parent().filter(|_| !self.config.starts_with(&self.workspace)) {
-            add(dir, Access::ReadOnly);
-        }
-        let (rw, ro) = mounts.into_lists();
-        rw.into_iter()
-            .map(|p| (p, Access::ReadWrite))
-            .chain(ro.into_iter().map(|p| (p, Access::ReadOnly)))
-            .filter(|(p, _)| paths::wsl_path(p).is_some())
-            .collect()
-    }
-
-    /// A sandbox running it, in container `name` (or a fresh one), starting in `cwd` when
-    /// that's inside the workspace and in the workspace otherwise.
-    pub(crate) fn sandbox(&self, cwd: &Path, name: Option<&str>) -> Result<Sandbox> {
+    /// A sandbox running it in a fresh container, starting in `cwd` when that's inside the
+    /// workspace and in the workspace otherwise.
+    pub(crate) fn sandbox(&self, cwd: &Path) -> Result<Sandbox> {
         let cwd = PathBuf::from(paths::host_path(cwd)?);
         let start = if cwd.starts_with(&self.workspace) { cwd } else { self.workspace.clone() };
         let mut sandbox = Sandbox::new(&self.image)
@@ -201,15 +170,12 @@ impl DevContainer {
             sandbox = sandbox.env(key, value);
         }
         sandbox = sandbox.env(CONFIG_ENV, paths::container_path(&self.config)?).setup(self.setup_script()?);
-        if let Some(name) = name {
-            sandbox = sandbox.name(name);
-        }
         Ok(sandbox)
     }
 
-    /// Shell code running the lifecycle commands: the create commands once per container
-    /// (stopping the run if one fails), then the start commands on every run (warning if one
-    /// fails). Their output goes to stderr and they get no input.
+    /// Shell code running the lifecycle commands: the create commands (stopping the run if
+    /// one fails), then the start commands (warning if one fails). Every run is in a fresh
+    /// container, so both run every time. Their output goes to stderr and they get no input.
     fn setup_script(&self) -> Result<String> {
         let workspace = quote(&paths::container_path(&self.workspace)?);
         let run = |c: &Command, on_failure: &str| {
@@ -220,17 +186,10 @@ impl DevContainer {
             )
         };
         let mut script = String::new();
-        if !self.create_commands.is_empty() {
-            script += &format!("if [ ! -e \"{CREATED_MARKER}\" ]; then ");
-            for command in &self.create_commands {
-                let message = format!(
-                    "error: {} failed; fix it in {} and run again",
-                    command.stage,
-                    self.config.display()
-                );
-                script += &run(command, &format!("{{ echo {} >&2; exit 1; }}", quote(&message)));
-            }
-            script += &format!("mkdir -p \"$(dirname \"{CREATED_MARKER}\")\" && touch \"{CREATED_MARKER}\"; fi; ");
+        for command in &self.create_commands {
+            let message =
+                format!("error: {} failed; fix it in {} and run again", command.stage, self.config.display());
+            script += &run(command, &format!("{{ echo {} >&2; exit 1; }}", quote(&message)));
         }
         for command in &self.start_commands {
             let message = format!("warning: {} failed", command.stage);
@@ -238,39 +197,6 @@ impl DevContainer {
         }
         Ok(script)
     }
-}
-
-/// What differs between `old` and `new` that needs the container recreated, mounts first.
-/// The environment and the start commands apply on the next run without that.
-pub(crate) fn changes(old: &DevContainer, new: &DevContainer) -> Vec<String> {
-    let access = |a: &Access| if *a == Access::ReadOnly { "read-only" } else { "read-write" };
-    let mut out = Vec::new();
-    for share in &new.shares {
-        if !old.shares.contains(share) {
-            out.push(format!("+ mount {} ({})", share.0.display(), access(&share.1)));
-        }
-    }
-    for share in &old.shares {
-        if !new.shares.contains(share) {
-            out.push(format!("- mount {} ({})", share.0.display(), access(&share.1)));
-        }
-    }
-    if old.workspace != new.workspace {
-        out.push(format!("workspace {} -> {}", old.workspace.display(), new.workspace.display()));
-    }
-    for port in new.ports.iter().filter(|p| !old.ports.contains(p)) {
-        out.push(format!("+ forward {}", port_text(*port)));
-    }
-    for port in old.ports.iter().filter(|p| !new.ports.contains(p)) {
-        out.push(format!("- forward {}", port_text(*port)));
-    }
-    if old.image != new.image {
-        out.push(format!("image {} -> {} (image, Dockerfile, features or user changed)", old.image, new.image));
-    }
-    if old.create_commands != new.create_commands {
-        out.push("create commands changed (onCreateCommand, updateContentCommand, postCreateCommand)".into());
-    }
-    out
 }
 
 /// A forwarded port, e.g. `localhost:3000` or `localhost:8080 -> container port 80`.

@@ -25,7 +25,3 @@ thiserror = "2"
 [profile.release]
 lto = "thin"
 strip = "symbols"
-
-[patch.crates-io]
-# Named WSLC containers (WslcConfig::name, v1::wslc) from the MXC branch user/crloewen/wslc-named-containers.
-mxc-sdk = { path = "C:/cDev/mxc/src/mxc-sdk" }

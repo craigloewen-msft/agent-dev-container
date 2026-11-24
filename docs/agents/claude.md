@@ -2,14 +2,14 @@
 
 `agency-dev-container claude [options] [-- claude args]` runs
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) in the folder's
-[agent dev container](../devcontainers.md). `--shell` runs `bash` instead.
+[temporary dev container](../devcontainers.md). `--shell` runs `bash` instead.
 
 * When it starts a session, claude gets `--append-system-prompt` telling it about its dev
   container (where the definition is, and that editing it gets it tools or folders). Not
   for its own subcommands (`claude mcp`, `claude update`, …).
-* When its definition changed during a run, you're asked to approve the change, and if the
-  container is recreated for it, claude is started again with `--continue`, picking up
-  the conversation.
+* When its definition changed during a run, you're asked to approve the change, and
+  claude is started again in a new container with `--continue`, picking up the
+  conversation.
 
 ## Config
 
@@ -21,8 +21,7 @@ Windows or in any container, and every run, every agent and Claude on Windows us
   shared **read-write** and linked into the container as `~/.claude` and `~/.claude.json`.
   Nothing is copied, merged or locked. A change on either side is visible on the other
   right away.
-* The links (`ln -sfn`) are made at every start, so new containers and existing agents
-  both get them. If the container already has a real file or folder there, it's left alone
+* The links (`ln -sfn`) are made at every start. If the container already has a real file or folder there, it's left alone
   and a warning is printed.
 * **No config on Windows yet?** The folder and an empty `.claude.json` are created, so
   setup done in the container lands in the usual place.
@@ -49,11 +48,10 @@ Any image works if Claude Code ends up on `PATH`; the feature also works on Alpi
 images that already have Node 22 or later.
 
 * It's installed for `remoteUser`, so Claude's own updater (and `claude update`) works in
-  the container. An agent dev container keeps itself up to date between runs.
+  the container, but an update lasts only until claude exits.
 * npm uses the feature's `registry` option, by default the corporate proxy
   `https://packagefeedproxy.microsoft.io/npm/`. It can lag a few releases behind npmjs.
-* A new container starts from its cached image, with the version from when the image was
-  built, and then updates itself. The image is rebuilt when the base image or the feature
+* Each run starts from the cached image, with the version from when the image was built. The image is rebuilt when the base image or the feature
   changes (`--rebuild` checks for both).
 * Pin a version with the feature's options:
 

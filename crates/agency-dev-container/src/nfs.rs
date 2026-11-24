@@ -3,8 +3,8 @@
 //! MXC can only share Windows folders, and the WSLC SDK can't run commands in a session's
 //! VM, so the mounts are made with the `wslc` CLI attached to the run's MXC session
 //! (`wslc --session NAME system session run`), which runs as root in the VM. MXC names a
-//! run's session after its container: an agent's name, or the `container_name` a temporary
-//! run is given for this ([`run_name`]).
+//! run's session after its container: the `container_name` the run is given for this
+//! ([`run_name`]).
 //!
 //! The run's command starts with [`Mounts::wait`], which waits for the mounts and carries a
 //! token unique to the run. Once MXC has started the run, [`Mounts::mount`] finds a process
@@ -46,7 +46,7 @@ fn random_hex() -> String {
     format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())
 }
 
-/// A fresh `container_name` for a temporary run, which names its MXC session.
+/// A fresh `container_name` for a run, which names its MXC session.
 pub(crate) fn run_name() -> String {
     format!("agency-dev-container-run-{}", random_hex())
 }

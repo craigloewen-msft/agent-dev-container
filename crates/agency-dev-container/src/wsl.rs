@@ -5,8 +5,8 @@
 //! distro folder is served from inside the distro by [WSLc-remote]'s `wslc _serve` (a
 //! userspace `unfsd` on the distro's `127.0.0.1`, which WSL's localhost forwarding makes
 //! reachable from the container's VM) and [`nfs`](crate::nfs) mounts it into the container at
-//! the same path it has in the distro. Servers are reused across runs; `--delete-agent` stops the
-//! ones no other agent uses. While a run uses a distro, a process in it keeps it running, so
+//! the same path it has in the distro. Servers are reused across runs (`wslc _served` lists
+//! them, `wslc _unserve <folder>` stops one). While a run uses a distro, a process in it keeps it running, so
 //! WSL doesn't shut the distro (and its servers) down when started from Windows.
 //!
 //! WSLc-remote is installed in the distro by `scripts/install-wsl.sh`, which also installs
@@ -108,34 +108,6 @@ done
     }
     served.mounts.sort_by_key(|m| m.container_path.matches('/').count());
     Ok(served)
-}
-
-/// Stops serving `shares` (normalized host paths; those not in a distro are skipped), unless
-/// a `wslc` volume uses them. Failures are returned as messages.
-pub(crate) fn unserve(shares: &[(String, Access)]) -> Vec<String> {
-    let mut by_distro: BTreeMap<String, Vec<(String, Access)>> = BTreeMap::new();
-    for (host, access) in shares {
-        if let Some((distro, linux)) = paths::wsl_path(host) {
-            by_distro.entry(distro).or_default().push((linux, *access));
-        }
-    }
-    let mut failures = Vec::new();
-    for (distro, folders) in by_distro {
-        let script = String::from(RUN_WSLC)
-            + r#"while [ $# -gt 0 ]; do
-  if [ "$2" = ro ]; then "$w" _unserve "$1" --ro; else "$w" _unserve "$1"; fi
-  shift 2
-done
-"#;
-        let args: Vec<String> = folders
-            .iter()
-            .flat_map(|(linux, access)| [linux.clone(), if *access == Access::ReadOnly { "ro" } else { "rw" }.into()])
-            .collect();
-        if let Err(e) = run(&distro, &script, &args) {
-            failures.push(format!("could not stop serving {} from WSL distro {distro}: {e}", describe(&folders)));
-        }
-    }
-    failures
 }
 
 fn describe(folders: &[(String, Access)]) -> String {

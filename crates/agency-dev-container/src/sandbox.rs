@@ -8,11 +8,13 @@ use crate::shim;
 use crate::wsl;
 use crate::{Error, Result};
 use mxc_sdk::v1::{
-    self, configs::WslcConfig, ContainerRequest, Containment, FilesystemPolicy, NetworkAction,
+    configs::WslcConfig, ContainerRequest, Containment, FilesystemPolicy, NetworkAction,
     NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy,
 };
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS};
 
 fn absolute(path: &Path) -> Result<String> {
     Ok(std::path::absolute(path)
@@ -21,10 +23,25 @@ fn absolute(path: &Path) -> Result<String> {
         .into_owned())
 }
 
+fn host_resources() -> Result<(u32, u64)> {
+    // SAFETY: this queries the host's active processors across all processor groups.
+    let cpus = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    if cpus == 0 {
+        return Err(Error::io("querying host CPU count", std::io::Error::last_os_error()));
+    }
+    // SAFETY: MEMORYSTATUSEX is plain data; the API requires its size before filling it.
+    let mut memory: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    memory.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    if unsafe { GlobalMemoryStatusEx(&mut memory) } == 0 {
+        return Err(Error::io("querying host memory", std::io::Error::last_os_error()));
+    }
+    Ok((cpus, memory.ullTotalPhys / 2 / (1024 * 1024)))
+}
+
 /// A WSL container image, run through MXC with MXC's default policy.
 ///
-/// By default every run gets a fresh container from `image`, deleted when the run ends;
-/// [`agents`](crate::agents) keep long-lived ones. Containers get **full
+/// Every run gets a fresh container from `image`, deleted when the run ends. Containers use
+/// all host logical CPUs and half the host's total physical RAM. Containers get **full
 /// network access** (MXC's bridged networking). By default no host files are shared; use
 /// [`working_dir`](Self::working_dir) and [`share`](Self::share) to share folders. A
 /// shared host path appears at its WSL location (`C:\src\app` → `/mnt/c/src/app`, see
@@ -43,29 +60,19 @@ pub struct Sandbox {
     shares: Vec<(PathBuf, Access)>,
     ports: Vec<(u16, u16)>,
     env: Vec<(String, String)>,
-    name: Option<String>,
     configs: Vec<HostConfig>,
     image_env: Vec<(String, String)>,
     setup: String,
     messages: Option<Messages>,
     start_message: Option<String>,
-    new_store: bool,
 }
 
 /// Image bytes taken as MXC importing the image into a store that might have had it.
 const IMPORT_NOTICED: u64 = 32 << 20;
 
-/// The disk of the WSLC store MXC runs container `name` (or a fresh container) in.
-fn store_disk(name: Option<&str>) -> PathBuf {
-    let dir = match name {
-        Some(name) => std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join(r"Microsoft\MXC\wslc\named-containers\stores")
-            .join(name),
-        None => std::env::temp_dir().join("mxc-wslc-sessions"),
-    };
-    dir.join("storage.vhdx")
+/// The disk of the WSLC store MXC runs fresh containers in.
+fn store_disk() -> PathBuf {
+    std::env::temp_dir().join("mxc-wslc-sessions").join("storage.vhdx")
 }
 
 /// A container being started, from [`Sandbox::announce`].
@@ -73,7 +80,6 @@ pub(crate) struct Starting {
     messages: Messages,
     since: Instant,
     import: Option<Bar>,
-    new_store: bool,
 }
 
 /// What a run needs besides its MXC request, from [`Sandbox::build_request`]: its NFS mounts,
@@ -96,7 +102,7 @@ impl Starting {
     pub(crate) fn started(self) {
         let grown = self.import.map_or(0, Bar::finish);
         let time = crate::devcontainer::elapsed(self.since);
-        if self.new_store || grown >= IMPORT_NOTICED {
+        if grown >= IMPORT_NOTICED {
             self.messages.success(&format!("Imported the image and started the container in {time}"));
         } else {
             self.messages.success(&format!("Container started in {time}"));
@@ -114,23 +120,19 @@ impl Sandbox {
             shares: Vec::new(),
             ports: Vec::new(),
             env: Vec::new(),
-            name: None,
             configs: Vec::new(),
             image_env: Vec::new(),
             setup: String::new(),
             messages: None,
             start_message: None,
-            new_store: false,
         }
     }
 
     /// Reports starting the container to `messages`: the shares, then `start`, then (with a
-    /// progress bar) MXC importing the image, which it does when the container's store
-    /// doesn't have it yet. `new_store`: it certainly doesn't (a new named container).
-    pub(crate) fn progress(mut self, messages: Messages, start: impl Into<String>, new_store: bool) -> Self {
+    /// progress bar) MXC importing the image, which it does when the store doesn't have it yet.
+    pub(crate) fn progress(mut self, messages: Messages, start: impl Into<String>) -> Self {
         self.messages = Some(messages);
         self.start_message = Some(start.into());
-        self.new_store = new_store;
         self
     }
 
@@ -170,31 +172,20 @@ impl Sandbox {
         // MXC reports no import progress, so it's estimated from the store's disk growing,
         // which ends up about twice the tar's size.
         let import = self.image_tar.as_ref().map(|tar| {
-            let disk = store_disk(self.name.as_deref());
+            let disk = store_disk();
             let base = progress::file_size(&disk);
-            let show_from = if self.new_store { 0 } else { IMPORT_NOTICED };
-            Bar::start(progress::file_size(tar), show_from, move || {
+            Bar::start(progress::file_size(tar), IMPORT_NOTICED, move || {
                 progress::file_size(&disk).saturating_sub(base) / 2
             })
         });
-        Some(Starting { messages, since: Instant::now(), import, new_store: self.new_store })
+        Some(Starting { messages, since: Instant::now(), import })
     }
 
     /// Shares the user's config `config` with the container, live and read-write: the
     /// container uses the same files as Windows, so a sign-in or setting made on either side
-    /// is there for every run, in fresh containers and agents alike. See [`HostConfig`].
-    ///
-    /// Like any share it is fixed when an agent's container is created.
+    /// is there for every run. See [`HostConfig`].
     pub fn config(mut self, config: HostConfig) -> Self {
         self.configs.push(config);
-        self
-    }
-
-    /// Runs in the long-lived container `name` instead of a fresh one, created on the first
-    /// run and kept (stopped) afterwards. Its image and shares are fixed at creation; a later
-    /// run with different ones fails listing the differences. Used by [`agents`](crate::agents).
-    pub(crate) fn name(mut self, name: impl Into<String>) -> Self {
-        self.name = Some(name.into());
         self
     }
 
@@ -236,8 +227,7 @@ impl Sandbox {
 
     /// Forwards Windows `127.0.0.1:windows` to the container's port `container` (MXC's port
     /// mappings). Like Docker's `-p`, this reaches servers listening on all the container's
-    /// interfaces (`0.0.0.0`), not ones listening on its `localhost` only. Fixed when an
-    /// agent's container is created.
+    /// interfaces (`0.0.0.0`), not ones listening on its `localhost` only.
     pub fn forward_port(mut self, windows: u16, container: u16) -> Self {
         self.ports.push((windows, container));
         self
@@ -265,6 +255,7 @@ impl Sandbox {
         if self.image.trim().is_empty() {
             return Err(Error::Config("an image is required".into()));
         }
+        let (cpu_count, memory_mb) = host_resources()?;
         let image_tar_path = self.image_tar.as_deref().map(absolute).transpose()?;
         let mut command = command.into();
 
@@ -324,13 +315,10 @@ impl Sandbox {
             command = format!("cd {} || exit 1; ", shim::quote(linux)) + &command;
             working_directory = None;
         }
-        // MXC names the run's session after its container, which the mounts are made through,
-        // so a temporary run gets a name too.
+        // MXC names the run's session after its container, which the mounts are made through.
         let mut container_name = None;
-        let mounting = (!served.mounts.is_empty()).then(|| {
-            let session = self.name.clone().unwrap_or_else(|| container_name.insert(nfs::run_name()).clone());
-            nfs::Mounts::new(session, served.mounts.clone())
-        });
+        let mounting = (!served.mounts.is_empty())
+            .then(|| nfs::Mounts::new(container_name.insert(nfs::run_name()).clone(), served.mounts.clone()));
         if let Some(mounting) = &mounting {
             command = mounting.wait() + &command;
         }
@@ -373,58 +361,28 @@ impl Sandbox {
         request.containment = Containment::Wslc(WslcConfig {
             image: self.image.clone(),
             image_tar_path,
-            name: self.name.clone(),
-            port_mappings: self.port_mappings()?,
+            cpu_count: Some(cpu_count),
+            memory_mb: Some(memory_mb),
+            port_mappings: self.port_mappings(),
             ..Default::default()
         });
         Ok((request, Run { nfs: mounting, _served: served }))
     }
 
     /// The ports to forward. WSLC fails to start a container whose Windows port is taken, so
-    /// that's checked first: a temporary container goes without the port, and an agent's
-    /// container (whose ports are fixed) doesn't start.
-    fn port_mappings(&self) -> Result<Vec<(u16, u16)>> {
+    /// that's checked first, and the container goes without the port.
+    fn port_mappings(&self) -> Vec<(u16, u16)> {
         let mut mappings = Vec::new();
         for &(windows, container) in &self.ports {
             if std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, windows)).is_ok() {
                 mappings.push((windows, container));
-                continue;
-            }
-            let busy = format!("Windows port {windows} is in use (by another dev container or a program)");
-            match (&self.name, &self.messages) {
-                (Some(name), _) => {
-                    return Err(Error::Agent(format!(
-                        "{busy}, and container {name} forwards it (the definition's forwardPorts or \
-                         appPort); stop what uses it and run again"
-                    )))
-                }
-                (None, Some(messages)) => messages.warn(&format!("{busy}; not forwarding it")),
-                (None, None) => {}
+            } else if let Some(messages) = &self.messages {
+                messages.warn(&format!(
+                    "Windows port {windows} is in use (by another dev container or a program); not forwarding it"
+                ));
             }
         }
-        Ok(mappings)
-    }
-
-    /// Explains MXC's "created with different settings" for an agent's container in agent
-    /// terms instead of MXC's (whose fix would delete the agent).
-    pub(crate) fn mxc_error(&self, e: v1::Error) -> Error {
-        let message = e.to_string();
-        let (Some(name), Some((_, details))) = (&self.name, message.split_once("was created with different settings:"))
-        else {
-            return e.into();
-        };
-        let differences: Vec<&str> = details
-            .lines()
-            .map(str::trim)
-            .take_while(|l| !l.starts_with("Remove it"))
-            .filter(|l| !l.is_empty())
-            .collect();
-        Error::Agent(format!(
-            "agent dev container '{name}' was created with different shares or ports ({}). They're fixed when \
-             it's created: change the definition's mounts or forwardPorts (which recreates it), run with --rebuild, \
-             or use --temporary",
-            differences.join("; ")
-        ))
+        mappings
     }
 }
 

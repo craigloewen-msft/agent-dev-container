@@ -12,10 +12,6 @@ pub enum Error {
     #[error("invalid sandbox configuration: {0}")]
     Config(String),
 
-    /// An agent operation failed (e.g. the agent doesn't exist or is already running).
-    #[error("{0}")]
-    Agent(String),
-
     /// A dev container definition is invalid, or building its image failed.
     #[error("{0}")]
     DevContainer(String),

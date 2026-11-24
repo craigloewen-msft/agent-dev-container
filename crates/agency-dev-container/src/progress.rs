@@ -80,11 +80,27 @@ fn line(done: u64, total: u64, elapsed: Duration) -> String {
         "█".repeat(filled),
         "░".repeat(WIDTH - filled),
         (fraction * 100.0) as u32,
-        crate::agents::size(done),
-        crate::agents::size(total),
+        size(done),
+        size(total),
         secs / 60,
         secs % 60
     )
+}
+
+/// A byte count for people, e.g. `1.3 GB`.
+pub(crate) fn size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 /// The size of file `path`, or 0 if it doesn't exist.

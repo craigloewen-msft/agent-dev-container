@@ -3,7 +3,7 @@
 ```
 agency-dev-container.exe ──> mxc-sdk [wslc] ──> wslcsdk.dll ──> WSLC utility VM
      │                                                   │
- Windows console (raw VT)                    container (an agent dev container, or a temporary one)
+ Windows console (raw VT)                    container (temporary, one per run)
      ⇅ framed stdin / raw stdout over MXC pipes  ⇄  agency-dev-container-pty-shim ── openpty ── agent
 ```
 
@@ -16,7 +16,7 @@ protocol over MXC's stdin and stdout pipes: `DATA`, `RESIZE{cols,rows}` and `EOF
 
 | Crate | What it is |
 |---|---|
-| `crates/agency-dev-container` | The app: CLI (`main.rs`), supported agents (`supported/`), agent dev containers (`agents.rs`, `devcontainer/`), sandbox and terminal |
+| `crates/agency-dev-container` | The app: CLI (`main.rs`), supported agents (`supported/`), dev containers (`agents.rs`, `devcontainer/`), sandbox and terminal |
 | `crates/devcontainer-spec` | `devcontainer.json` and Features: parsing, ordering, merging, feature build (engine-independent) |
 | `crates/agency-dev-container-protocol` | Framing codec shared by the host and the shim |
 | `crates/agency-dev-container-pty-shim` | In-container PTY helper, built and embedded by `crates/agency-dev-container/build.rs` |
@@ -32,7 +32,6 @@ Everything is under `%LOCALAPPDATA%\agency-dev-container\`:
 | Folder | Contents |
 |---|---|
 | `pty-shim\` | The embedded shim, by hash |
-| `agents\` | Agent dev container records, see [devcontainers.md](devcontainers.md) |
 | `images\` | Built dev container images (tars), by content hash |
 | `features\` | Downloaded Features |
 

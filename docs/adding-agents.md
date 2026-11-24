@@ -2,8 +2,8 @@
 
 Each agent agency-dev-container can run is a `Supported` entry in
 [`crates/agency-dev-container/src/supported/`](../crates/agency-dev-container/src/supported), and becomes the
-subcommand `agency-dev-container <name>` with the shared options (`--agent`, `--config`, `--rebuild`,
-`--temporary`, `--shell`). `--list-agents` and `--delete-agent` cover every agent.
+subcommand `agency-dev-container <name>` with the shared options (`--config`, `--rebuild`,
+`--shell`).
 
 1. Add a template, `supported/<name>.devcontainer.json`: the `devcontainer.json` written to
    workspaces without one. It must install the agent's CLI, ideally with a feature that
@@ -17,7 +17,7 @@ subcommand `agency-dev-container <name>` with the shared options (`--agent`, `--
        title: "GitHub Copilot CLI",     // for help and messages
        program: "copilot",              // what runs in the container
        template: include_str!("copilot.devcontainer.json"),
-       continue_args: &["--continue"],  // resume after the container was recreated
+       continue_args: &["--continue"],  // resume after the definition changed
        share_config,                    // fn(Sandbox) -> Sandbox
        add_hint,                        // fn(hint, args) -> args
    };
@@ -48,8 +48,6 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
 * A missing path is created first: a folder, or a file with the given content.
 * The links (`ln -sfn`) are made at the start of every run. Writes through a symlinked
   single file work: the agent saving `~/.copilot.json` updates the Windows file.
-* It must share the same paths on every run: an agent dev container's shares are fixed
-  when it's created.
 
 ## The hint
 

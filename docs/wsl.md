@@ -64,13 +64,12 @@ wslc _serve <folder> --json   ◄────── asks the distro to serve its
   Windows folders). The run's command first waits for its mounts. Once MXC has started the
   container, `wslc.exe --session <session> system session run` (root in the container's
   VM) finds the container's process by a token in that command, then `nsenter`s its mount
-  namespace and mounts each folder. MXC names a run's session after its container: the agent's
-  container name, or a generated `container_name` that `agency-dev-container` gives a
-  temporary run. If a mount fails, the run is stopped.
+  namespace and mounts each folder. MXC names a run's session after its container, and
+  `agency-dev-container` gives each run a generated `container_name`. If a mount fails, the run is stopped.
 * While a run uses a distro, a process in it keeps the distro running, so WSL doesn't stop
   it (and its servers) when started from Windows.
-* Servers are reused across runs and restarted if the distro was. `--delete-agent` stops
-  those no other agent uses; `wslc _served` lists them, `wslc _unserve <folder>` stops one.
+* Servers are reused across runs and restarted if the distro was. `wslc _served` lists
+  them, `wslc _unserve <folder>` stops one.
 * In a distro workspace, git settings come from the distro's git (`core.autocrlf`), and a
   new definition is written as your user.
 * **Windows folders** (`/mnt/c/...`) work as on Windows: interop starts the run in

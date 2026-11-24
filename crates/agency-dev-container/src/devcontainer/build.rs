@@ -177,7 +177,7 @@ pub(crate) fn image(
     messages.success(&format!(
         "Exported image {} ({}) in {}",
         image.tag,
-        crate::agents::size(bytes),
+        crate::progress::size(bytes),
         super::elapsed(started)
     ));
     Ok(image)

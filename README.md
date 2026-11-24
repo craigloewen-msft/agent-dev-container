@@ -1,20 +1,16 @@
 # agency-dev-container
 
 Runs AI agent CLIs on Windows inside **WSL containers (WSLC)** through **MXC**, with a real
-interactive terminal. Each folder gets an **agent dev container**: a container that's kept
-between runs, built from the folder's standard `devcontainer.json`.
+interactive terminal. Every run gets a fresh container, built from the folder's standard
+`devcontainer.json` and deleted when the agent exits.
 
 ```powershell
 cd C:\src\my-project
-agency-dev-container claude                        # Claude Code in this folder's agent dev container
-agency-dev-container claude --rebuild              # recreate it from the definition
+agency-dev-container claude                        # Claude Code in a temporary dev container for this folder
+agency-dev-container claude --rebuild              # rebuild the image, pulling the base image and features again
 agency-dev-container claude --config ..\other.json # use another definition
-agency-dev-container claude --agent dev            # a named one (created if new)
-agency-dev-container claude --temporary            # a fresh container, deleted afterwards
 agency-dev-container claude --shell                # bash instead of claude
 agency-dev-container claude -- --help              # everything after agency-dev-container's options goes to claude
-agency-dev-container --list-agents
-agency-dev-container --delete-agent [dev]          # this folder's, or a named one
 ```
 
 ## Supported agents
@@ -38,9 +34,7 @@ More can be added: see [docs/adding-agents.md](docs/adding-agents.md).
 ## Installing
 
 Requirements: Windows 11 with **WSL ≥ 3.0.5** (`wsl --update`), Rust ≥ 1.93 (MSVC) with
-`rustup target add x86_64-unknown-linux-musl`, and MXC with named containers checked out at
-`C:\cDev\mxc` (the `user/crloewen/wslc-named-containers` branch; `[patch.crates-io]` in
-`Cargo.toml` points at it).
+`rustup target add x86_64-unknown-linux-musl`. MXC comes from crates.io (`mxc-sdk`).
 
 ```powershell
 cargo install --path crates\agency-dev-container

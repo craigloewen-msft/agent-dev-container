@@ -4,8 +4,7 @@
 //! run time it is written to `%LOCALAPPDATA%\agency-dev-container\pty-shim\agency-dev-container-pty-shim-<hash>`,
 //! the directory is mounted read-only into the container, and the shim is started as the
 //! container's command, so any image gets a real terminal. The directory is the same for
-//! every agency-dev-container version (only the file name changes), so a named container, whose mounts
-//! are fixed when it is created, keeps working after agency-dev-container is upgraded.
+//! every agency-dev-container version (only the file name changes).
 
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};

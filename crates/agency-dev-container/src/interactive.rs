@@ -39,7 +39,7 @@ impl Sandbox {
         let command = shim::command(&shim, &argv, cols, rows, TERM)?;
         let (request, run) = self.build_request(command, &arg_mounts)?;
         let starting = self.announce(&request, &run);
-        let mut process = mxc_sdk::v1::spawn(request, Default::default()).map_err(|e| self.mxc_error(e))?;
+        let mut process = mxc_sdk::v1::spawn(request, Default::default())?;
         // The command waits for these.
         if let Err(e) = run.mount() {
             let _ = process.kill();
