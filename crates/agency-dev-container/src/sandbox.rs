@@ -63,17 +63,12 @@ pub struct Sandbox {
     configs: Vec<HostConfig>,
     image_env: Vec<(String, String)>,
     setup: String,
-    messages: Option<Messages>,
+    pub(crate) messages: Option<Messages>,
     start_message: Option<String>,
 }
 
 /// Image bytes taken as MXC importing the image into a store that might have had it.
 const IMPORT_NOTICED: u64 = 32 << 20;
-
-/// The disk of the WSLC store MXC runs fresh containers in.
-fn store_disk() -> PathBuf {
-    std::env::temp_dir().join("mxc-wslc-sessions").join("storage.vhdx")
-}
 
 /// A container being started, from [`Sandbox::announce`].
 pub(crate) struct Starting {
@@ -86,6 +81,8 @@ pub(crate) struct Starting {
 /// made once MXC has started it ([`Run::mount`]), and what keeps the distros serving them
 /// running until it's dropped.
 pub(crate) struct Run {
+    /// The run's MXC session, named after its container.
+    session: String,
     nfs: Option<nfs::Mounts>,
     _served: wsl::Served,
 }
@@ -94,6 +91,13 @@ impl Run {
     /// Makes the run's NFS mounts in its started container.
     pub(crate) fn mount(&self) -> Result<()> {
         self.nfs.as_ref().map_or(Ok(()), nfs::Mounts::mount)
+    }
+
+    /// Removes the images no definition uses anymore from MXC's store, in the background,
+    /// through the run's live session.
+    pub(crate) fn prune_images(&self) {
+        let session = self.session.clone();
+        std::thread::spawn(move || crate::images::prune_store(Some(&session), &crate::images::retained()));
     }
 }
 
@@ -172,7 +176,7 @@ impl Sandbox {
         // MXC reports no import progress, so it's estimated from the store's disk growing,
         // which ends up about twice the tar's size.
         let import = self.image_tar.as_ref().map(|tar| {
-            let disk = store_disk();
+            let disk = crate::images::store_disk();
             let base = progress::file_size(&disk);
             Bar::start(progress::file_size(tar), IMPORT_NOTICED, move || {
                 progress::file_size(&disk).saturating_sub(base) / 2
@@ -315,10 +319,10 @@ impl Sandbox {
             command = format!("cd {} || exit 1; ", shim::quote(linux)) + &command;
             working_directory = None;
         }
-        // MXC names the run's session after its container, which the mounts are made through.
-        let mut container_name = None;
-        let mounting = (!served.mounts.is_empty())
-            .then(|| nfs::Mounts::new(container_name.insert(nfs::run_name()).clone(), served.mounts.clone()));
+        // MXC names the run's session after its container, which the mounts are made and old
+        // images removed through.
+        let session = nfs::run_name();
+        let mounting = (!served.mounts.is_empty()).then(|| nfs::Mounts::new(session.clone(), served.mounts.clone()));
         if let Some(mounting) = &mounting {
             command = mounting.wait() + &command;
         }
@@ -337,7 +341,7 @@ impl Sandbox {
             environment.push((key.clone(), value.clone()));
         }
         let mut request = ContainerRequest::new(command);
-        request.container_name = container_name;
+        request.container_name = Some(session.clone());
         request.working_directory = working_directory;
         if !environment.is_empty() {
             request.environment = Some(environment);
@@ -364,9 +368,10 @@ impl Sandbox {
             cpu_count: Some(cpu_count),
             memory_mb: Some(memory_mb),
             port_mappings: self.port_mappings(),
+            storage_path: Some(crate::images::store_dir().to_string_lossy().into_owned()),
             ..Default::default()
         });
-        Ok((request, Run { nfs: mounting, _served: served }))
+        Ok((request, Run { session, nfs: mounting, _served: served }))
     }
 
     /// The ports to forward. WSLC fails to start a container whose Windows port is taken, so

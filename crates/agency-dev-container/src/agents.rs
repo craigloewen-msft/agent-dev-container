@@ -4,17 +4,15 @@
 //! [`Agents::up`] finds the workspace of the current folder and its definition (creating
 //! one from the supported agent's template if there's none), asks the user to approve it
 //! when it changed (nothing in a definition is used before that) and builds it. Every run
-//! gets a fresh container, deleted when the run ends.
+//! gets a fresh container, deleted when the run ends. The definition's previous images are
+//! removed ([`images`](crate::images)).
 
 use crate::devcontainer::{self, Approvals, BuildOptions, Checked, Config, DevContainer, Messages, Source};
 use crate::paths::Access;
 use crate::supported::Supported;
-use crate::{paths, Error, Result, Sandbox};
+use crate::{images, paths, Error, Result, Sandbox};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-
-/// Images are named `agency-dev-container:<id>`.
-const PREFIX: &str = "agency-dev-container";
 
 /// Opens dev containers for runs.
 #[derive(Debug, Clone)]
@@ -107,11 +105,12 @@ impl Agents {
         let dev_container = devcontainer::build(
             &config,
             &BuildOptions {
-                image_name: PREFIX,
+                image_name: images::IMAGE_NAME,
                 rebuild: args.rebuild,
                 messages: &self.messages,
             },
         )?;
+        self.prune(&dev_container);
 
         Ok(Session {
             agents: self.clone(),
@@ -121,6 +120,23 @@ impl Agents {
             source: current,
             dev_container,
         })
+    }
+
+    /// Records `dev_container`'s image as its definition's current one, and removes the
+    /// images no definition uses anymore: their tars now, and from the `wslc` build store
+    /// in the background. A failure only warns.
+    fn prune(&self, dev_container: &DevContainer) {
+        let retained =
+            match images::record(dev_container.config(), dev_container.image(), Some(dev_container.base_image())) {
+                Ok(retained) => retained,
+                Err(e) => {
+                    self.messages.warn(&format!("could not record the image, so old images aren't removed: {e}"));
+                    return;
+                }
+            };
+        images::prune_tars(&retained, &self.messages);
+        let session = std::env::var("WSLC_SESSION").ok().filter(|s| !s.is_empty());
+        std::thread::spawn(move || images::prune_store(session.as_deref(), &retained));
     }
 }
 

@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Image {
     pub tag: String,
+    /// The image it's built on: the definition's `image`, or the one built from its Dockerfile.
+    #[serde(skip)]
+    pub base: String,
     #[serde(skip)]
     pub tar: PathBuf,
     /// The image's `ENV`.
@@ -132,6 +135,7 @@ pub(crate) fn image(
             .filter(|image| image.tag == tag)
         {
             messages.info(&format!("Image {tag} is up to date"));
+            image.base = base;
             image.tar = tar;
             image.merged = merged;
             return Ok(image);
@@ -170,7 +174,7 @@ pub(crate) fn image(
             return Err(Error::io(format!("saving {}", tar.display()), e));
         }
     }
-    let image = Image { tag, tar, env: built.env, user: users.remote, merged };
+    let image = Image { tag, base, tar, env: built.env, user: users.remote, merged };
     let text = serde_json::to_string_pretty(&image).expect("images serialize");
     std::fs::write(&sidecar, text).map_err(|e| Error::io(format!("writing {}", sidecar.display()), e))?;
     let bytes = file_size(&image.tar);

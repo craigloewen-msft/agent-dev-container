@@ -35,6 +35,7 @@ mod console;
 mod devcontainer;
 mod error;
 mod git;
+mod images;
 mod interactive;
 mod nfs;
 mod paths;

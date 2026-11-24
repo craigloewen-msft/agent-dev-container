@@ -32,14 +32,15 @@ Everything is under `%LOCALAPPDATA%\agency-dev-container\`:
 | Folder | Contents |
 |---|---|
 | `pty-shim\` | The embedded shim, by hash |
-| `images\` | Built dev container images (tars), by content hash |
+| `images\` | Built dev container images (tars), by content hash, and `index.json`: each definition file's current image |
+| `store\` | MXC's image store (`storage.vhdx`), where runs import images and run containers |
 | `features\` | Downloaded Features |
 
 ## Known limitations
 
 * When stdin is piped, the agent still sees a TTY. Input is forwarded as keystrokes, and
   the end of input arrives as `^D`.
-* MXC's default store allows **one live session at a time**. A concurrent run fails with a
+* agency-dev-container's MXC store allows **one live session at a time**. A concurrent run fails with a
   sharing violation (`0x80070020`). The same happens for up to a minute after a crashed
   run, until WSLC reaps its session.
 * Windows/x64 hosts only. Containers run x86-64 Linux images. From a WSL distro, the

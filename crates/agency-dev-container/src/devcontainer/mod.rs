@@ -90,6 +90,8 @@ struct Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DevContainer {
     image: String,
+    /// The image it's built on.
+    base: String,
     image_tar: PathBuf,
     user: String,
     /// The image's `ENV`, which MXC drops once any variable is set, so it's set explicitly.
@@ -121,6 +123,7 @@ pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContai
 
     Ok(DevContainer {
         image: image.tag,
+        base: image.base,
         image_tar: image.tar,
         user: image.user,
         image_env: environment.image,
@@ -138,6 +141,11 @@ impl DevContainer {
     /// The image it runs (`agency-dev-container:<id>`).
     pub fn image(&self) -> &str {
         &self.image
+    }
+
+    /// The image it's built on: the definition's `image`, or the one built from its Dockerfile.
+    pub fn base_image(&self) -> &str {
+        &self.base
     }
 
     /// Its definition file.
