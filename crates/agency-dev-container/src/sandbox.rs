@@ -44,7 +44,7 @@ fn host_resources() -> Result<(u32, u64)> {
 /// Every run gets a fresh container from `image`, deleted when the run ends. Containers use
 /// all host logical CPUs and half the host's total physical RAM. Containers get **network
 /// access except to [`BLOCKED_EGRESS`]** (through MXC's filtering proxy, so only proxy-aware
-/// TCP clients reach out); a run that forwards ports gets full bridged networking instead. By default no host files are shared; use
+/// TCP clients reach out), also when forwarding ports. By default no host files are shared; use
 /// [`working_dir`](Self::working_dir) and [`share`](Self::share) to share folders. A
 /// shared host path appears at its WSL location (`C:\src\app` → `/mnt/c/src/app`, see
 /// [`container_path`](crate::paths::container_path)), and the container sees only the shared
@@ -391,7 +391,7 @@ impl Sandbox {
             clear_policy_on_exit: None,
         });
         let port_mappings = self.port_mappings();
-        request.network = Some(self.network_policy(&port_mappings));
+        request.network = Some(self.network_policy());
         request.containment = Containment::Wslc(WslcConfig {
             image: self.image.clone(),
             image_tar_path,
@@ -405,28 +405,8 @@ impl Sandbox {
     }
 
     /// Open egress minus [`BLOCKED_EGRESS`]. Deny rules make MXC route the container through
-    /// its built-in filtering proxy, which in mxc-sdk 1.1.0 can't carry port mappings or host
-    /// loopback, so a run that forwards ports keeps unfiltered bridged networking instead.
-    fn network_policy(&self, port_mappings: &[(u16, u16)]) -> NetworkPolicy {
-        if !port_mappings.is_empty() {
-            if let Some(messages) = &self.messages {
-                messages.warn(&format!(
-                    "Forwarding ports, so egress to {} is not blocked (MXC's filtering proxy can't \
-                     forward ports)",
-                    BLOCKED_EGRESS.join(", ")
-                ));
-            }
-            // MXC isolates WSLC containers unless egress, ingress and host loopback are all
-            // allowed, which gives the container bridged networking.
-            return NetworkPolicy {
-                egress: Some(NetworkEgressPolicy { default: Some(NetworkAction::Allow), ..Default::default() }),
-                ingress: Some(NetworkIngressPolicy {
-                    default: Some(NetworkAction::Allow),
-                    host_loopback: Some(NetworkAction::Allow),
-                }),
-                runtime_config: None,
-            };
-        }
+    /// its built-in filtering proxy, which also relays forwarded ports (on Windows `127.0.0.1`).
+    fn network_policy(&self) -> NetworkPolicy {
         NetworkPolicy {
             egress: Some(NetworkEgressPolicy {
                 default: Some(NetworkAction::Allow),

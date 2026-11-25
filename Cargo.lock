@@ -735,8 +735,7 @@ dependencies = [
 [[package]]
 name = "mxc-sdk"
 version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6f702443261f9e5d12f607f16f591e99ea3ff6fd886281e041b700cbbb2b5de"
+source = "git+https://github.com/microsoft/mxc?rev=e6960f74a561abcbd6b70286e21ea81db3ef8cd6#e6960f74a561abcbd6b70286e21ea81db3ef8cd6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

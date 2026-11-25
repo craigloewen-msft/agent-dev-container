@@ -34,14 +34,18 @@ More can be added: see [docs/adding-agents.md](docs/adding-agents.md).
 ## Installing
 
 Requirements: Windows 11 with **WSL ≥ 3.0.5** (`wsl --update`), Rust ≥ 1.93 (MSVC) with
-`rustup target add x86_64-unknown-linux-musl`. MXC comes from crates.io (`mxc-sdk`).
+`rustup target add x86_64-unknown-linux-musl`. MXC (`mxc-sdk`) comes from a pinned
+microsoft/mxc commit until a release after 1.1.0 includes port forwarding through its
+filtering proxy (microsoft/mxc#1799); building needs access to github.com.
 
 ```powershell
 cargo install --path crates\agency-dev-container
-Copy-Item target\release\wslcsdk.dll $env:USERPROFILE\.cargo\bin\
+Copy-Item target\release\wslcsdk.dll, target\release\mxc-wslc-gateway.tar $env:USERPROFILE\.cargo\bin\
 ```
 
-`agency-dev-container.exe` needs `wslcsdk.dll` next to it (the build stages it into `target\<profile>\`).
+`agency-dev-container.exe` needs `wslcsdk.dll` and `mxc-wslc-gateway.tar` (the image of MXC's
+filtering proxy) next to it; the build stages both into `target\<profile>\`. Copy both again
+after every update: the proxy image must match the MXC version built into the executable.
 Images are built on first run.
 
 **From a WSL distro**, after installing on Windows, run `bash scripts/install-wsl.sh` in the

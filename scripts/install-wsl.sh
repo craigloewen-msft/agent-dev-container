@@ -86,8 +86,10 @@ EXE="$(find_exe)" || die "agency-dev-container.exe was not found. Install it on 
   https://github.com/$REPO_SLUG#installing), then run this again, or set AGENCY_DEV_CONTAINER_EXE
   to its path in this distro (e.g. /mnt/c/Users/me/.cargo/bin/agency-dev-container.exe)."
 info "using $EXE"
-[[ -f "$(dirname "$EXE")/wslcsdk.dll" ]] \
-  || warn "wslcsdk.dll is not next to $EXE; agency-dev-container.exe needs it there"
+for file in wslcsdk.dll mxc-wslc-gateway.tar; do
+  [[ -f "$(dirname "$EXE")/$file" ]] \
+    || warn "$file is not next to $EXE; agency-dev-container.exe needs it there"
+done
 
 # ---------------------------------------------------------------------------
 # Get WSLc-remote and the launcher: from this clone, or downloaded at REF.
