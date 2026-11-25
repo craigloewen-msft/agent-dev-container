@@ -12,7 +12,7 @@ container sees only the shared paths and the directories leading to them.
 * **Windows paths in the arguments** (`C:\x`, `c:/x`, `--flag=C:\x`) are rewritten to
   container paths and shared read-write if they exist: `agency-dev-container claude -- --add-dir
   D:\shared-lib` gives Claude `/mnt/d/shared-lib`.
-* The agent's **Windows config** is shared read-write (e.g. [Claude's](agents/claude.md#config)).
+* The agent's **Windows config** is shared, with only its data writable (e.g. [Claude's](agents/claude.md#config)).
 * Nothing else on the host is visible. The container has network access, except to
   example.com's addresses (a hard-coded block list in `sandbox.rs`, enforced by MXC's
   filtering proxy, so only proxy-aware TCP clients such as curl, npm and pip reach out; a

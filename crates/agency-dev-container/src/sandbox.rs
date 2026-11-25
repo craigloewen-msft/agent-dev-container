@@ -156,11 +156,27 @@ impl Sandbox {
         if let Some(fs) = &request.filesystem {
             let shim = paths::host_path(&shim::dir()).unwrap_or_default();
             let nfs = run.nfs.as_ref().map_or(&[][..], nfs::Mounts::mounts);
+            // Read-only paths in a read-write share are listed with it, relative to it.
+            let mut except: Vec<Vec<String>> = vec![Vec::new(); fs.readwrite_paths.len()];
+            let mut readonly = Vec::new();
+            for p in fs.readonly_paths.iter().filter(|p| **p != shim) {
+                let outer = fs.readwrite_paths.iter().enumerate().find_map(|(i, rw)| {
+                    Path::new(p).strip_prefix(rw).ok().map(|rel| (i, rel.display().to_string()))
+                });
+                match outer {
+                    Some((i, rel)) => except[i].push(rel),
+                    None => readonly.push(format!("{p} (read-only)")),
+                }
+            }
             let shares: Vec<String> = fs
                 .readwrite_paths
                 .iter()
-                .map(|p| format!("{p} (read-write)"))
-                .chain(fs.readonly_paths.iter().filter(|p| **p != shim).map(|p| format!("{p} (read-only)")))
+                .zip(&except)
+                .map(|(p, except)| match except.is_empty() {
+                    true => format!("{p} (read-write)"),
+                    false => format!("{p} (read-write, but {} read-only)", except.join(", ")),
+                })
+                .chain(readonly)
                 .chain(nfs.iter().map(|m| {
                     format!("{} (WSL, {})", m.container_path, if m.read_only { "read-only" } else { "read-write" })
                 }))
@@ -294,11 +310,16 @@ impl Sandbox {
         }
         let mut config_env = Vec::new();
         let mut links = Vec::new();
+        let mut checks = Vec::new();
         for config in &self.configs {
             let prepared = config.prepare()?;
             mounts.add(prepared.host, prepared.access);
+            for path in prepared.readonly {
+                mounts.add(path, Access::ReadOnly);
+            }
             config_env.extend(prepared.env);
             links.extend(prepared.links);
+            checks.extend(prepared.checks);
         }
         if !self.configs.is_empty() || !self.setup.is_empty() {
             command = prelude(&links) + &self.setup + &command;
@@ -308,7 +329,7 @@ impl Sandbox {
         // Every .git in the read-write shares is read-only, so the container can't plant hooks
         // or settings that git on Windows would run.
         let (readwrite, _) = mounts.clone().into_lists();
-        let guard = guard::scan(&readwrite, self.messages.clone());
+        let guard = guard::scan(&readwrite, checks, self.messages.clone());
         for path in guard.readonly_paths() {
             mounts.add(path, Access::ReadOnly);
         }

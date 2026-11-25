@@ -18,9 +18,20 @@ Windows or in any container, and every run, every agent and Claude on Windows us
 
 * `%USERPROFILE%\.claude` (settings, credentials, `CLAUDE.md`, agents, sessions) and
   `%USERPROFILE%\.claude.json` (onboarding, account, trusted projects, MCP servers) are
-  shared **read-write** and linked into the container as `~/.claude` and `~/.claude.json`.
-  Nothing is copied, merged or locked. A change on either side is visible on the other
-  right away.
+  shared and linked into the container as `~/.claude` and `~/.claude.json`. Nothing is
+  copied, merged or locked. A change on either side is visible on the other right away.
+* Only what Claude writes as it runs is **writable**: `.claude.json`, credentials, history,
+  sessions, projects, caches and similar (`DATA` in
+  [`claude.rs`](../../crates/agency-dev-container/src/supported/claude.rs)). Everything else
+  in `.claude` that exists, such as `settings.json`, `CLAUDE.md`, plugins and skills, is
+  **read-only**, because Claude on Windows runs or follows it (hooks, status line, MCP
+  servers, plugins). So in the container, `/config` changes, `claude plugin install` and
+  similar fail; make them on Windows.
+* When the run ends, you get a **warning** if the container changed something Claude on
+  Windows would run or follow: a new file or folder in `.claude` (e.g. `commands/`,
+  `CLAUDE.md`, `settings.json` when there was none), or the MCP server settings in
+  `.claude.json`. Nothing is undone. If you didn't make the change on Windows during the
+  run, review it.
 * The links (`ln -sfn`) are made at every start. If the container already has a real file or folder there, it's left alone
   and a warning is printed.
 * **No config on Windows yet?** The folder and an empty `.claude.json` are created, so

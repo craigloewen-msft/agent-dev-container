@@ -1,6 +1,7 @@
 //! Host configuration shared live with the container: the agent in the container uses
 //! the same config files as the tool on Windows, on every run and in every container.
 
+use crate::guard::{Check, Snapshot};
 use crate::paths::{self, Access};
 use crate::shim::quote;
 use crate::{Error, Result};
@@ -9,7 +10,8 @@ use std::path::{Path, PathBuf};
 /// A host config folder or file that the container uses directly, shared read-write: what
 /// the agent changes (a sign-in, settings, history) is saved on Windows right away and is
 /// there for the next run, in any container. Concurrent runs share it the way concurrent
-/// processes on Windows do.
+/// processes on Windows do. With [`writable_only`](Self::writable_only), only the named
+/// data in a folder is writable and the rest (settings that run programs) is read-only.
 ///
 /// The path is created when it doesn't exist yet (a folder, or a file with the given
 /// initial content), so a first-time setup done in the container is saved on Windows. In the
@@ -22,7 +24,14 @@ pub struct HostConfig {
     initial: Option<Vec<u8>>,
     links: Vec<String>,
     env: Vec<String>,
+    /// For a folder: the top-level entries shared read-write ([`writable_only`](Self::writable_only)).
+    writable: Option<(&'static [&'static str], &'static str)>,
+    /// Files checked when the run ends ([`watch`](Self::watch)): `(path, parts, advice)`.
+    watched: Vec<(&'static str, Parts, &'static str)>,
 }
+
+/// Reads the parts of a config file to check.
+type Parts = fn(&Path) -> Snapshot;
 
 #[derive(Debug, Clone)]
 enum HostPath {
@@ -36,7 +45,7 @@ impl HostConfig {
     /// `$HOME/<rel>` in the container.
     pub fn home_dir(rel: impl Into<String>) -> Self {
         let rel = rel.into();
-        Self { host: HostPath::Home(rel.clone()), initial: None, links: vec![rel], env: Vec::new() }
+        Self { links: vec![rel.clone()], ..Self::new(HostPath::Home(rel)) }
     }
 
     /// File `rel` in the Windows user profile, linked at `$HOME/<rel>` in the container.
@@ -48,12 +57,33 @@ impl HostConfig {
     /// Host folder `path`, not linked into `$HOME`: name it in the environment with
     /// [`env`](Self::env).
     pub fn dir(path: impl Into<PathBuf>) -> Self {
-        Self { host: HostPath::Path(path.into()), initial: None, links: Vec::new(), env: Vec::new() }
+        Self::new(HostPath::Path(path.into()))
+    }
+
+    fn new(host: HostPath) -> Self {
+        Self { host, initial: None, links: Vec::new(), env: Vec::new(), writable: None, watched: Vec::new() }
     }
 
     /// Also sets environment variable `var` in the container to its container path.
     pub fn env(mut self, var: impl Into<String>) -> Self {
         self.env.push(var.into());
+        self
+    }
+
+    /// Shares only the folder's top-level entries named `names` read-write; the others are
+    /// read-only, so the container can't plant settings, hooks or plugins that the tool on
+    /// Windows would run. A new entry, or a change to one, is warned about with `advice` when
+    /// the run ends.
+    pub fn writable_only(mut self, names: &'static [&'static str], advice: &'static str) -> Self {
+        self.writable = Some((names, advice));
+        self
+    }
+
+    /// Warns with `advice` when the run ends if `parts` of file `rel` (in the folder, or `""`
+    /// for this file) changed: for a file that must stay writable but has settings that the
+    /// tool on Windows would run.
+    pub fn watch(mut self, rel: &'static str, parts: Parts, advice: &'static str) -> Self {
+        self.watched.push((rel, parts, advice));
         self
     }
 
@@ -98,7 +128,27 @@ impl HostConfig {
         let container = paths::container_path(&host)?;
         let links = self.links.iter().map(|rel| Ok((relative(rel)?, container.clone()))).collect::<Result<_>>()?;
         let env = self.env.iter().map(|var| (var.clone(), container.clone())).collect();
-        Ok(Prepared { host, access: Access::ReadWrite, env, links })
+        let mut readonly = Vec::new();
+        let mut checks = Vec::new();
+        if let Some((names, advice)) = self.writable {
+            // Distro folders are shared over NFS, which only shares folders.
+            let folders_only = paths::wsl_path(&host).is_some();
+            readonly.extend(
+                protected(&path, names)
+                    .into_iter()
+                    .filter(|p| !folders_only || p.is_dir())
+                    .map(|p| p.to_string_lossy().into_owned()),
+            );
+            let dir = path.clone();
+            checks.push(Check::new(host.clone(), advice, move || {
+                protected(&dir, names).iter().map(|p| (name(p), stamp(p))).collect()
+            }));
+        }
+        for &(rel, parts, advice) in &self.watched {
+            let file = if rel.is_empty() { path.clone() } else { path.join(rel) };
+            checks.push(Check::new(file.to_string_lossy().into_owned(), advice, move || parts(&file)));
+        }
+        Ok(Prepared { host, access: Access::ReadWrite, env, links, readonly, checks })
     }
 }
 
@@ -108,6 +158,34 @@ pub(crate) struct Prepared {
     pub env: Vec<(String, String)>,
     /// `($HOME-relative link, container path it points to)`.
     pub links: Vec<(String, String)>,
+    /// Host paths in it to share read-only.
+    pub readonly: Vec<String>,
+    pub checks: Vec<Check>,
+}
+
+/// The top-level entries of folder `dir` not named in `writable`.
+fn protected(dir: &Path, writable: &[&str]) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| !writable.iter().any(|w| w.eq_ignore_ascii_case(&name(p))))
+        .collect();
+    found.sort();
+    found
+}
+
+fn name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// A file's size and modified time. Read-only folders can't change, so a folder is just there.
+fn stamp(path: &Path) -> String {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => "folder".into(),
+        Ok(meta) => format!("{} bytes, modified {:?}", meta.len(), meta.modified().ok()),
+        Err(_) => "gone".into(),
+    }
 }
 
 /// `rel` as a clean `/`-separated relative path, or an error.
@@ -128,4 +206,25 @@ pub(crate) fn link_command(rel: &str, target: &str) -> String {
         rel = quote(rel),
         target = quote(target),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_named_entries_stay_writable_and_others_are_checked() {
+        let dir = std::env::temp_dir().join(format!("adc-config-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("settings.json"), "{}").unwrap();
+        let prepared = HostConfig::dir(&dir).writable_only(&["data"], "").prepare().unwrap();
+        let readonly: Vec<String> = prepared.readonly.iter().map(|p| name(Path::new(p))).collect();
+        assert_eq!(readonly, ["settings.json"]);
+
+        std::fs::write(dir.join("data").join("history"), "x").unwrap();
+        assert!(prepared.checks[0].changed().is_empty());
+        std::fs::write(dir.join("CLAUDE.md"), "x").unwrap();
+        assert_eq!(prepared.checks[0].changed(), ["CLAUDE.md"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

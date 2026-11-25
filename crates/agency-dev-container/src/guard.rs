@@ -1,4 +1,5 @@
-//! Keeps a container from planting code that git on Windows would run.
+//! Keeps a container from planting code that Windows would run: in git repositories, and in
+//! the agent's shared config ([Check]).
 //!
 //! Git runs programs named in a repository's hooks and config (`core.fsmonitor` runs on
 //! every `git status`, including VS Code's background refresh). So every `.git` in the
@@ -10,10 +11,11 @@
 //! * changes to a `core.hooksPath` folder in the work tree (e.g. `.husky`), whose hooks run
 //!   on the next commit on Windows.
 //!
-//! Nothing is undone: the user is warned and decides.
+//! Config checks report changes to shared config files that the agent on Windows would run,
+//! such as its MCP servers. Nothing is undone: the user is warned and decides.
 
 use crate::devcontainer::Messages;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,12 +35,13 @@ pub(crate) struct Guard {
     repos: Vec<PathBuf>,
     /// Each `core.hooksPath` folder in a share, as it was before the run.
     hooks: Vec<(PathBuf, Listing)>,
+    checks: Vec<Check>,
     messages: Option<Messages>,
     reported: bool,
 }
 
 /// Finds the repositories in the `readwrite` shares, before the run.
-pub(crate) fn scan(readwrite: &[String], messages: Option<Messages>) -> Guard {
+pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Messages>) -> Guard {
     let roots: Vec<PathBuf> = readwrite.iter().map(PathBuf::from).collect();
     let repos = find(&roots);
     let hooks = repos
@@ -50,7 +53,7 @@ pub(crate) fn scan(readwrite: &[String], messages: Option<Messages>) -> Guard {
             (folder, listing)
         })
         .collect();
-    Guard { roots, repos, hooks, messages, reported: false }
+    Guard { roots, repos, hooks, checks, messages, reported: false }
 }
 
 impl Guard {
@@ -83,6 +86,12 @@ impl Guard {
                 ));
             }
         }
+        for check in &self.checks {
+            let changed = check.changed();
+            if !changed.is_empty() {
+                warnings.push(format!("{} changed during the session ({}). {}", check.path, changed.join(", "), check.advice));
+            }
+        }
         for warning in warnings {
             match &self.messages {
                 Some(messages) => messages.warn(&warning),
@@ -95,6 +104,33 @@ impl Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         self.report();
+    }
+}
+
+/// A fingerprint per part of a config (a file, a setting), to tell what changed.
+pub(crate) type Snapshot = BTreeMap<String, String>;
+
+/// A shared config file or folder whose changes are reported when the run ends.
+pub(crate) struct Check {
+    path: String,
+    advice: String,
+    snapshot: Box<dyn Fn() -> Snapshot + Send>,
+    before: Snapshot,
+}
+
+impl Check {
+    /// Takes `snapshot` of `path` now, to compare when the run ends. `advice` tells the user
+    /// what to do about a change.
+    pub(crate) fn new(path: impl Into<String>, advice: impl Into<String>, snapshot: impl Fn() -> Snapshot + Send + 'static) -> Self {
+        let before = snapshot();
+        Self { path: path.into(), advice: advice.into(), snapshot: Box::new(snapshot), before }
+    }
+
+    /// The parts that changed since it was made.
+    pub(crate) fn changed(&self) -> Vec<String> {
+        let now = (self.snapshot)();
+        let parts: BTreeSet<&String> = self.before.keys().chain(now.keys()).collect();
+        parts.into_iter().filter(|p| self.before.get(*p) != now.get(*p)).cloned().collect()
     }
 }
 
@@ -165,7 +201,7 @@ mod tests {
         fs::create_dir(root.join(".husky")).unwrap();
         git(&root.join("node_modules/dep"), &["init", "-q"]);
 
-        let mut guard = scan(&[root.to_string_lossy().into_owned()], None);
+        let mut guard = scan(&[root.to_string_lossy().into_owned()], Vec::new(), None);
         assert_eq!(guard.readonly_paths(), vec![root.join(".git").to_string_lossy().into_owned()]);
         assert_eq!(guard.hooks.len(), 1);
 
