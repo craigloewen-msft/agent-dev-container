@@ -34,3 +34,26 @@ container sees only the shared paths and the directories leading to them.
   their Linux path: see [wsl.md](wsl.md).
 * Shared folders keep Windows semantics: names are case-insensitive, and host files
   appear as `root`, mode `777`.
+
+## Git repositories are read-only
+
+Git on Windows runs programs named in a repository's hooks and config: `core.fsmonitor` on
+every `git status`, including VS Code's background refresh. Hooks, pagers, filter drivers
+and `sshCommand` work the same way. So every `.git` in a read-write share (found before the
+run, skipping `node_modules`, `target` and virtual environments) is mounted **read-only**,
+and the container can't remount it. It still works for `git status`, `diff`, `log` and
+`blame`. Commit, stage, stash, switch branches and `git config` fail: the agent is told to
+leave its changes in the working tree for you to commit.
+
+When the run ends, `src/guard.rs` warns (it doesn't undo anything) about:
+
+* **a repository created in the container** (`git init`, `clone`, a planted `.git`). Its
+  files belong to you, so git on Windows trusts its hooks and settings. Check them before
+  using it, or delete it.
+* **changes to a `core.hooksPath` folder** in the work tree (e.g. `.husky`). Those hooks
+  run at your next commit.
+
+Not covered: a repository created in the container that VS Code opens *during* the session
+(the warning only comes at exit), repositories inside skipped folders, and other files that
+Windows tools run, such as `.vscode/settings.json` and tasks, `.envrc` and `package.json`
+scripts.

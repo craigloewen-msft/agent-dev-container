@@ -1,6 +1,7 @@
 use crate::config::HostConfig;
 use crate::devcontainer::Messages;
 use crate::git;
+use crate::guard;
 use crate::nfs;
 use crate::paths::{self, Access, MountSet};
 use crate::progress::{self, Bar};
@@ -90,6 +91,8 @@ pub(crate) struct Run {
     /// The image store the run uses, held until it ends.
     store: crate::images::Store,
     nfs: Option<nfs::Mounts>,
+    /// Reports what the container left that git on Windows would run (see [`guard`]).
+    pub(crate) guard: guard::Guard,
     _served: wsl::Served,
 }
 
@@ -302,6 +305,13 @@ impl Sandbox {
         }
         let shared = !mounts.is_empty();
         mounts.add(paths::host_path(&shim::dir())?, Access::ReadOnly);
+        // Every .git in the read-write shares is read-only, so the container can't plant hooks
+        // or settings that git on Windows would run.
+        let (readwrite, _) = mounts.clone().into_lists();
+        let guard = guard::scan(&readwrite, self.messages.clone());
+        for path in guard.readonly_paths() {
+            mounts.add(path, Access::ReadOnly);
+        }
         let (readwrite_paths, readonly_paths) = mounts.into_lists();
         let in_wsl = |p: &String| paths::wsl_path(p).is_some();
         let wsl_shares: Vec<(String, Access)> = readwrite_paths
@@ -370,7 +380,7 @@ impl Sandbox {
             storage_path: Some(store.dir().to_string_lossy().into_owned()),
             ..Default::default()
         });
-        Ok((request, Run { session, store, nfs: mounting, _served: served }))
+        Ok((request, Run { session, store, nfs: mounting, guard, _served: served }))
     }
 
     /// Open egress minus [`BLOCKED_EGRESS`]. Deny rules make MXC route the container through

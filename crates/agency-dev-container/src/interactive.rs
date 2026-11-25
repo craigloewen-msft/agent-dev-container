@@ -37,7 +37,7 @@ impl Sandbox {
         let (argv, arg_mounts) = paths::translate_args(argv)?;
         let shim = shim::install()?;
         let command = shim::command(&shim, &argv, cols, rows, TERM)?;
-        let (request, run) = self.build_request(command, &arg_mounts)?;
+        let (request, mut run) = self.build_request(command, &arg_mounts)?;
         let starting = self.announce(&request, &run);
         let mut process = mxc_sdk::v1::spawn(request, Default::default())?;
         // The command waits for these.
@@ -122,6 +122,9 @@ impl Sandbox {
             let _ = w.join();
         }
         drop(raw_mode);
+        // Warns about repositories or hooks the container left. On the error paths above,
+        // dropping the run does it.
+        run.guard.report();
 
         match outcome.map_err(|e| Error::io("waiting for the container", e))? {
             WaitResult::Exited(code) => Ok(code),

@@ -36,6 +36,7 @@ mod console;
 mod devcontainer;
 mod error;
 mod git;
+mod guard;
 mod images;
 mod interactive;
 mod nfs;
@@ -170,7 +171,9 @@ fn hint(session: &Session) -> Result<String> {
          for good, edit that file: features or postCreateCommand for tools, {mounts} for other host folders. \
          When you exit, the user is shown the \
          changes and asked to approve them (nothing in the file is used until they do), and this \
-         conversation continues in a new container built from it. Tell the user when you've changed it."
+         conversation continues in a new container built from it. Tell the user when you've changed it. \
+         Every .git folder is read-only: git status, diff, log and blame work, but you can't commit, stage, \
+         stash, switch branches or change git config. Leave your changes in the working tree for the user."
     ))
 }
 

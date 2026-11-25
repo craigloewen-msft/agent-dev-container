@@ -175,7 +175,7 @@ pub(crate) fn translate_args<S: AsRef<str>>(argv: &[S]) -> Result<(Vec<String>, 
 /// paths already covered by a containing mount with the same access are dropped. A
 /// containing mount with different access is kept as a carve-out, e.g. a read-only folder
 /// inside a read-write one. When one path is requested both ways, read-write wins.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct MountSet {
     entries: Vec<(String, Access)>,
 }
