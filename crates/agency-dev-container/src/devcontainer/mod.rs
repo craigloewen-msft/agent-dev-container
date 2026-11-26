@@ -163,23 +163,17 @@ impl DevContainer {
     /// A sandbox running it in a fresh container, starting in `cwd` when that's inside the
     /// workspace and in the workspace otherwise.
     pub(crate) fn sandbox(&self, cwd: &Path) -> Result<Sandbox> {
-        let mut sandbox = self.container(cwd)?;
+        let mut sandbox = self.prepare_sandbox(cwd)?;
         for (windows, container) in &self.ports {
             sandbox = sandbox.forward_port(*windows, *container);
         }
-        Ok(sandbox.setup(self.setup_script(true)?))
+        Ok(sandbox.setup(self.setup_script()?))
     }
 
-    /// A sandbox that readies it for the next run: like [`sandbox`](Self::sandbox), but
-    /// without forwarded ports and running only the create commands. Run it once after a
-    /// build, in the store the next run will use, so that run finds the image imported and
-    /// what the create commands put in the workspace and volumes there.
+    /// Like [`sandbox`](Self::sandbox), but without forwarded ports or lifecycle commands
+    /// (every run runs those in its own fresh container): started once after a build, so the
+    /// image is imported into the store the next run will use.
     pub(crate) fn prepare_sandbox(&self, cwd: &Path) -> Result<Sandbox> {
-        Ok(self.container(cwd)?.setup(self.setup_script(false)?))
-    }
-
-    /// The sandbox's shares, volumes and environment, without ports or lifecycle commands.
-    fn container(&self, cwd: &Path) -> Result<Sandbox> {
         let cwd = PathBuf::from(paths::host_path(cwd)?);
         let start = if cwd.starts_with(&self.workspace) { cwd } else { self.workspace.clone() };
         let mut sandbox = Sandbox::new(&self.image)
@@ -205,10 +199,9 @@ impl DevContainer {
     }
 
     /// Shell code running the lifecycle commands: the create commands (stopping the run if
-    /// one fails), then, if `start`, the start commands (warning if one fails). Every run is
-    /// in a fresh container, so both run every time. Their output goes to stderr and they get
-    /// no input.
-    fn setup_script(&self, start: bool) -> Result<String> {
+    /// one fails), then the start commands (warning if one fails). Every run is in a fresh
+    /// container, so both run every time. Their output goes to stderr and they get no input.
+    fn setup_script(&self) -> Result<String> {
         let workspace = quote(&paths::container_path(&self.workspace)?);
         let run = |c: &Command, on_failure: &str| {
             format!(
@@ -223,7 +216,7 @@ impl DevContainer {
                 format!("error: {} failed; fix it in {} and run again", command.stage, self.config.display());
             script += &run(command, &format!("{{ printf '%s\\n' {} >&2; exit 1; }}", quote(&message)));
         }
-        for command in self.start_commands.iter().filter(|_| start) {
+        for command in &self.start_commands {
             let message = format!("warning: {} failed", command.stage);
             script += &run(command, &format!("printf '%s\\n' {} >&2", quote(&message)));
         }

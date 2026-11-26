@@ -133,8 +133,8 @@ impl Sandbox {
         }
     }
 
-    /// Runs POSIX shell command `command` (after the setup) in the container without a
-    /// terminal or input; its output goes to stderr. Returns the exit code.
+    /// Runs POSIX shell command `command` (after the setup, if any) in the container without
+    /// a terminal or input; its output goes to stderr. Returns the exit code.
     pub(crate) fn run(&self, command: &str) -> Result<i32> {
         let (request, mut run) = self.build_request(command, &[])?;
         let starting = self.announce(&request, &run);

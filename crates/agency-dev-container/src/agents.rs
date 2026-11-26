@@ -213,9 +213,9 @@ impl Session {
     }
 
     /// Readies `dev_container` for the next run in `cwd`, so it starts as fast as it can:
-    /// starts it once, in the image store the next run will use, so MXC imports its image
-    /// there and its create commands run (filling the workspace and volumes), then deletes
-    /// it. Says whether that worked; a failure only warns, and the next run does it.
+    /// starts it once (without lifecycle commands, which every run runs itself), in the image
+    /// store the next run will use, so MXC imports its image there, then deletes it. Says
+    /// whether that worked; a failure only warns, and the next run imports it.
     fn prepare(&self, dev_container: &DevContainer, cwd: &Path) -> bool {
         let messages = &self.agents.messages;
         let since = std::time::Instant::now();
@@ -229,11 +229,11 @@ impl Session {
                 true
             }
             Ok(code) => {
-                messages.warn(&format!("preparing the dev container failed (exit code {code}); the next run sets it up"));
+                messages.warn(&format!("preparing the dev container failed (exit code {code}); the next run imports it"));
                 false
             }
             Err(e) => {
-                messages.warn(&format!("could not prepare the dev container ({e}); the next run sets it up"));
+                messages.warn(&format!("could not prepare the dev container ({e}); the next run imports it"));
                 false
             }
         }
@@ -246,7 +246,7 @@ pub enum Change {
     /// Nothing that matters changed (e.g. only comments or formatting).
     Unchanged,
     /// The change was approved and its image built for the next run; `prepared` if the
-    /// image was also imported and the create commands run ([`Session::prepare`]).
+    /// image was also imported into the next run's store ([`Session::prepare`]).
     Built { prepared: bool },
     /// The change was declined and the definition restored to the approved version.
     Discarded,
