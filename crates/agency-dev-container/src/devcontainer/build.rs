@@ -3,7 +3,8 @@
 //! The base is the definition's `image` (pulled when missing) or its Dockerfile (built and
 //! tagged by the Dockerfile's content). The features are then installed on top of it with
 //! the build [`devcontainer_spec::write_features_build`] generates, ending with
-//! `USER <remoteUser>`. The result is tagged by the content of that build (base image id,
+//! `USER <remoteUser>`, plus a layer making sudo keep the proxy variables (see
+//! [`keep_proxy_for_sudo`]). The result is tagged by the content of that build (base image id,
 //! generated Dockerfile and feature files), saved to `%LOCALAPPDATA%\agency-dev-container\images\<id>.tar`
 //! for MXC to import, and reused until any of that changes. A tag is never reused for
 //! different content, because MXC never re-imports a tag it already has.
@@ -122,6 +123,7 @@ pub(crate) fn image(
     let context = super::data_dir().join("builds").join(format!("{}-{}", std::process::id(), unique()));
     let _cleanup = RemoveOnDrop(context.clone());
     let dockerfile = devcontainer_spec::write_features_build(&context, &base, features, &users)?;
+    keep_proxy_for_sudo(&dockerfile, &users.remote)?;
 
     let mut hash = Sha256::new();
     hash.update(base_info.id.as_bytes());
@@ -187,6 +189,27 @@ pub(crate) fn image(
         super::elapsed(started)
     ));
     Ok(image)
+}
+
+/// The proxy variables MXC's filtering proxy is announced in.
+const PROXY_VARIABLES: &str =
+    "http_proxy https_proxy ftp_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY FTP_PROXY ALL_PROXY NO_PROXY";
+
+/// Appends a layer to `dockerfile` making sudo keep the proxy variables. Containers only
+/// reach the network through MXC's filtering proxy, and sudo's `env_reset` would drop them,
+/// so `sudo apt-get update` couldn't connect.
+fn keep_proxy_for_sudo(dockerfile: &Path, remote_user: &str) -> Result<()> {
+    let file = "/etc/sudoers.d/agency-dev-container-proxy";
+    let layer = format!(
+        "\n# agency-dev-container: sudo keeps the proxy variables of MXC's filtering proxy\n\
+         USER root\n\
+         RUN mkdir -p /etc/sudoers.d && echo 'Defaults env_keep += \"{PROXY_VARIABLES}\"' > {file} && chmod 0440 {file}\n\
+         USER {remote_user}\n"
+    );
+    let mut text =
+        std::fs::read_to_string(dockerfile).map_err(|e| Error::io(format!("reading {}", dockerfile.display()), e))?;
+    text += &layer;
+    std::fs::write(dockerfile, text).map_err(|e| Error::io(format!("writing {}", dockerfile.display()), e))
 }
 
 /// The `(uid, gid)` `image` runs as, which its volumes are created owned by so its user can
