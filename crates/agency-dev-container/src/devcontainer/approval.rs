@@ -68,6 +68,19 @@ impl Source {
             || self.dockerfile.as_ref().is_some_and(|d| std::fs::read_to_string(&d.path).ok().as_ref() != Some(&d.text))
     }
 
+    /// Writes this version back to its definition file and Dockerfile, discarding what
+    /// changed on disk since.
+    pub fn restore(&self) -> Result<()> {
+        let write = |path: &Path, text: &str| {
+            std::fs::write(path, text).map_err(|e| Error::io(format!("writing {}", path.display()), e))
+        };
+        write(&self.config, &self.text)?;
+        if let Some(dockerfile) = &self.dockerfile {
+            write(&dockerfile.path, &dockerfile.text)?;
+        }
+        Ok(())
+    }
+
     /// Whether `other` is the same definition: the same JSON (comments and formatting
     /// aside) and the same Dockerfile.
     pub fn same(&self, other: &Source) -> bool {
@@ -165,7 +178,9 @@ pub(crate) enum Checked {
     Unchanged,
     /// The definition as it is, approved just now.
     Approved,
-    /// The version approved before, since the change wasn't approved.
+    /// The version approved before, since the user declined the change.
+    Declined(Source),
+    /// The version approved before, since there was no terminal to ask on.
     Kept(Source),
 }
 
@@ -206,10 +221,7 @@ pub(crate) fn check(
             approvals.approve(current)?;
             Ok(Checked::Approved)
         }
-        (Some(false), Some(approved)) => {
-            messages.info("Not approved; using the version approved before");
-            Ok(Checked::Kept(approved))
-        }
+        (Some(false), Some(approved)) => Ok(Checked::Declined(approved)),
         (Some(false), None) => Err(Error::DevContainer(format!("{path} wasn't approved, so it can't be run"))),
         (None, Some(approved)) => {
             messages.warn(&format!(

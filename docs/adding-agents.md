@@ -17,7 +17,6 @@ subcommand `agency-dev-container <name>` with the shared options (`--config`, `-
        title: "GitHub Copilot CLI",     // for help and messages
        program: "copilot",              // what runs in the container
        template: include_str!("copilot.devcontainer.json"),
-       continue_args: &["--continue"],  // resume after the definition changed
        share_config,                    // fn(Sandbox) -> Sandbox
        add_hint,                        // fn(hint, args) -> args
    };

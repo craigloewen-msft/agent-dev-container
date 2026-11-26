@@ -10,7 +10,6 @@ pub const CLAUDE: Supported = Supported {
     title: "Claude Code",
     program: "claude",
     template: include_str!("claude.devcontainer.json"),
-    continue_args: &["--continue"],
     share_config,
     add_hint,
 };

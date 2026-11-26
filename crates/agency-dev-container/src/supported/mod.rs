@@ -17,9 +17,6 @@ pub struct Supported {
     /// The `devcontainer.json` (with comments) written to a workspace that has none. It must
     /// install `program`, typically with a dev container feature.
     pub template: &'static str,
-    /// Arguments that continue the last conversation, for the run in a new container after
-    /// the definition changed.
-    pub continue_args: &'static [&'static str],
     /// Shares the user's Windows config for the agent into `sandbox`.
     pub share_config: fn(sandbox: Sandbox) -> Sandbox,
     /// The agent's arguments with `hint` (where its dev container definition is and how to

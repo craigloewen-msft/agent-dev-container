@@ -13,8 +13,8 @@
 //! has none, builds it ([`devcontainer`], reading it with the `devcontainer-spec` crate) and
 //! runs it in a fresh container, deleted when the run ends. The agent uses the user's
 //! Windows config, shared live ([`HostConfig`]), and is told where its definition is; when
-//! it changes during a run, the changes are approved (after asking), the definition is
-//! rebuilt and the agent continues the conversation in a new container.
+//! it changes during a run, the changes are reviewed after the run (after asking): approved,
+//! the image is rebuilt for the next run; declined, the definition is restored.
 //!
 //! [`Sandbox`] runs a container through `mxc_sdk`'s WSLC backend with network access (except
 //! to a hard-coded block list),
@@ -47,7 +47,7 @@ mod shim;
 mod supported;
 mod wsl;
 
-use agents::{AgentArgs, Agents, Session};
+use agents::{AgentArgs, Agents, Change, Session};
 use anyhow::Context;
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 use config::HostConfig;
@@ -122,23 +122,29 @@ fn cwd() -> anyhow::Result<std::path::PathBuf> {
     std::env::current_dir().context("cannot determine the current directory")
 }
 
-/// Runs `agent` in a temporary dev container for this folder, and again (continuing, in a new
-/// container) each time the definition changed during the run.
+/// Runs `agent` in a temporary dev container for this folder. If the definition changed
+/// during the run, the change is reviewed and built for the next run (or discarded).
 fn run(agent: &'static Supported, args: RunArgs) -> anyhow::Result<i32> {
     let cwd = cwd()?;
-    let mut session = agents().up(agent, &args.container, &cwd)?;
+    let session = agents().up(agent, &args.container, &cwd)?;
     log(&format!(
         "Using a temporary dev container; what you install outside the definition is gone when {} exits",
         agent.title
     ));
-    let mut code = run_in(agent, &session, &cwd, args.shell, args.args)?;
-    // The agent may have changed its definition: apply it and carry on.
-    while session.config_changed() && std::io::stdin().is_terminal() {
+    let code = run_in(agent, &session, &cwd, args.shell, args.args)?;
+    if session.config_changed() && std::io::stdin().is_terminal() {
         log("The dev container definition changed during the session");
-        session = session.refresh()?;
-        let continued =
-            if args.shell { Vec::new() } else { agent.continue_args.iter().map(|a| a.to_string()).collect() };
-        code = run_in(agent, &session, &cwd, args.shell, continued)?;
+        let config = session.dev_container().config().display().to_string();
+        match session.apply_change()? {
+            Change::Built => log(&format!(
+                "{}",
+                format!("The dev container is rebuilt with the new definition, ready for the next run of {}", agent.title)
+                    .green()
+            )),
+            Change::Discarded => log(&format!("Discarded the change; {config} is back to the approved version")),
+            Change::Unchanged => log("Nothing that affects the container changed"),
+            Change::NotReviewed => {}
+        }
     }
     Ok(code)
 }
@@ -172,8 +178,9 @@ fn hint(session: &Session) -> Result<String> {
          mounts with type=volume (source = a volume name, target = a container path) to keep a folder such as \
          node_modules across runs without sharing it. \
          When you exit, the user is shown the \
-         changes and asked to approve them (nothing in the file is used until they do), and this \
-         conversation continues in a new container built from it. Tell the user when you've changed it. \
+         changes and asked to approve them (nothing in the file is used until they do); if they approve, \
+         the container image is rebuilt from it for their next run. Tell the user when you've changed it, \
+         and that they need to exit and start again to use it. \
          Every .git folder is read-only: git status, diff, log and blame work, but you can't commit, stage, \
          stash, switch branches or change git config. Leave your changes in the working tree for the user."
     ))

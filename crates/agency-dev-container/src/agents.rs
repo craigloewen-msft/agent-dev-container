@@ -67,14 +67,36 @@ impl Agents {
             },
         };
         let current = Source::read(&config_path, &workspace)?;
-        // A definition that can't run is reported as it is, before it's reviewed.
-        Config::from_source(&current, &workspace)?;
+        let used = match self.approve(kind, &current, &workspace)? {
+            Checked::Unchanged | Checked::Approved => current.clone(),
+            Checked::Declined(approved) => {
+                self.messages.info("Not approved; using the version approved before");
+                approved
+            }
+            Checked::Kept(approved) => approved,
+        };
+        let dev_container = self.build(&used, &workspace, args.rebuild)?;
+
+        Ok(Session {
+            agents: self.clone(),
+            kind,
+            workspace,
+            source: current,
+            dev_container,
+        })
+    }
+
+    /// Asks the user to approve definition `current` of host folder `workspace` if it isn't
+    /// the approved version (see [`devcontainer::approval::check`]). A definition that can't
+    /// run is reported as it is, before it's reviewed.
+    fn approve(&self, kind: &Supported, current: &Source, workspace: &Path) -> Result<Checked> {
+        Config::from_source(current, workspace)?;
         let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-        let checked = devcontainer::approval::check(
+        devcontainer::approval::check(
             &self.approvals,
-            &current,
+            current,
             kind.template,
-            &workspace,
+            workspace,
             &self.messages,
             &mut |review| {
                 if !interactive {
@@ -83,12 +105,13 @@ impl Agents {
                 self.messages.info(review);
                 Some(ask("Approve it? [y/N] ").is_some_and(|a| a == "y" || a == "yes"))
             },
-        )?;
-        let used = match checked {
-            Checked::Unchanged | Checked::Approved => current.clone(),
-            Checked::Kept(approved) => approved,
-        };
-        let config = Config::from_source(&used, &workspace)?;
+        )
+    }
+
+    /// Builds the image of (approved) definition `used` of host folder `workspace`, pulling
+    /// its base image and features again if `rebuild`.
+    fn build(&self, used: &Source, workspace: &Path, rebuild: bool) -> Result<DevContainer> {
+        let config = Config::from_source(used, workspace)?;
         for warning in config.warnings() {
             self.messages.warn(warning);
         }
@@ -106,20 +129,12 @@ impl Agents {
             &config,
             &BuildOptions {
                 image_name: images::IMAGE_NAME,
-                rebuild: args.rebuild,
+                rebuild,
                 messages: &self.messages,
             },
         )?;
         self.prune(&dev_container);
-
-        Ok(Session {
-            agents: self.clone(),
-            kind,
-            args: AgentArgs { rebuild: false, ..args.clone() },
-            cwd,
-            source: current,
-            dev_container,
-        })
+        Ok(dev_container)
     }
 
     /// Records `dev_container`'s image as its definition's current one, and removes the
@@ -145,9 +160,8 @@ impl Agents {
 pub struct Session {
     agents: Agents,
     kind: &'static Supported,
-    /// What [`refresh`](Self::refresh) opens again.
-    args: AgentArgs,
-    cwd: PathBuf,
+    /// The host folder the definition is for.
+    workspace: PathBuf,
     /// The definition on disk when the session was opened (which may not be the version
     /// that runs, if it wasn't approved).
     source: Source,
@@ -174,11 +188,37 @@ impl Session {
         self.source.changed()
     }
 
-    /// Opens the dev container again, applying a changed definition (asking to approve it
-    /// first, like [`Agents::up`]).
-    pub fn refresh(self) -> Result<Session> {
-        self.agents.up(self.kind, &self.args, &self.cwd)
+    /// Applies a definition changed during the session for the next run, asking to approve
+    /// it first like [`Agents::up`]: if approved, its image is built; if declined, the
+    /// approved version is written back over the change. Nothing is started.
+    pub fn apply_change(&self) -> Result<Change> {
+        let current = Source::read(&self.source.config, &self.workspace)?;
+        match self.agents.approve(self.kind, &current, &self.workspace)? {
+            Checked::Unchanged => Ok(Change::Unchanged),
+            Checked::Approved => {
+                self.agents.build(&current, &self.workspace, false)?;
+                Ok(Change::Built)
+            }
+            Checked::Declined(approved) => {
+                approved.restore()?;
+                Ok(Change::Discarded)
+            }
+            Checked::Kept(_) => Ok(Change::NotReviewed),
+        }
     }
+}
+
+/// What [`Session::apply_change`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Nothing that matters changed (e.g. only comments or formatting).
+    Unchanged,
+    /// The change was approved and its image built, ready for the next run.
+    Built,
+    /// The change was declined and the definition restored to the approved version.
+    Discarded,
+    /// There was no terminal to ask on; the change is reviewed on the next run.
+    NotReviewed,
 }
 
 /// How a run's dev container is built: the options of `agency-dev-container <agent>`.

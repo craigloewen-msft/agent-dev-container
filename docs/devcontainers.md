@@ -33,7 +33,8 @@ and extra folders from its mounts.
    `AGENCY_DEV_CONTAINER_CONFIG` holds the definition's container path, and the agent is
    told it may edit it to get tools or folders. When the agent exits, the container is
    deleted. If the definition changed during the run, you're asked to approve it as
-   above, and the agent continues its conversation in a new container built from it.
+   above: approved, its image is built, ready for the next run, and agency-dev-container
+   exits; declined, the definition (and Dockerfile) is restored to the approved version.
 
 ## Approval
 
