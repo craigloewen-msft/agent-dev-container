@@ -1,4 +1,5 @@
-//! Interactive sessions: a real terminal inside a WSL container, bridged over MXC pipes.
+//! Running commands in a container: interactive sessions (a real terminal inside a WSL
+//! container, bridged over MXC pipes), and commands without a terminal.
 
 use crate::console::Terminal;
 use crate::paths;
@@ -6,7 +7,7 @@ use crate::shim;
 use crate::{Error, Result, Sandbox};
 use agency_dev_container_protocol::{data_frames, Frame};
 use mxc_sdk::v1::WaitResult;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -126,6 +127,39 @@ impl Sandbox {
         // dropping the run does it.
         run.guard.report();
 
+        match outcome.map_err(|e| Error::io("waiting for the container", e))? {
+            WaitResult::Exited(code) => Ok(code),
+            _ => Err(Error::TimedOut),
+        }
+    }
+
+    /// Runs POSIX shell command `command` (after the setup) in the container without a
+    /// terminal or input; its output goes to stderr. Returns the exit code.
+    pub(crate) fn run(&self, command: &str) -> Result<i32> {
+        let (request, mut run) = self.build_request(command, &[])?;
+        let starting = self.announce(&request, &run);
+        let mut process = mxc_sdk::v1::spawn(request, Default::default())?;
+        if let Err(e) = run.mount() {
+            let _ = process.kill();
+            let _ = process.wait();
+            return Err(e);
+        }
+        if let Some(starting) = starting {
+            starting.started();
+        }
+        run.prune_images();
+        drop(process.take_stdin());
+        let console = io::stderr().is_terminal();
+        let pumps: Vec<_> = [process.take_stdout(), process.take_stderr()]
+            .into_iter()
+            .flatten()
+            .map(|from| thread::spawn(move || pump(from, io::stderr(), console, false)))
+            .collect();
+        for p in pumps {
+            let _ = p.join();
+        }
+        let outcome = process.wait();
+        run.guard.report();
         match outcome.map_err(|e| Error::io("waiting for the container", e))? {
             WaitResult::Exited(code) => Ok(code),
             _ => Err(Error::TimedOut),

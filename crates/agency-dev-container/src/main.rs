@@ -15,7 +15,8 @@
 //! runs it in a fresh container, deleted when the run ends. The agent uses the user's
 //! Windows config, shared live ([`HostConfig`]), and is told where its definition is; when
 //! it changes during a run, the changes are reviewed after the run (after asking): approved,
-//! the image is rebuilt for the next run; declined, the definition is restored. `--attach`
+//! the image is rebuilt and the container prepared for the next run (started once to import
+//! the image and run the create commands); declined, the definition is restored. `--attach`
 //! opens a shell in the container another run is running for the folder ([`attach`]).
 //!
 //! [`Sandbox`] runs a container through `mxc_sdk`'s WSLC backend with network access (except
@@ -150,11 +151,15 @@ fn run(agent: &'static Supported, args: RunArgs) -> anyhow::Result<i32> {
     if session.config_changed() && std::io::stdin().is_terminal() {
         log("The dev container definition changed during the session");
         let config = session.dev_container().config().display().to_string();
-        match session.apply_change()? {
-            Change::Built => log(&format!(
+        match session.apply_change(&cwd)? {
+            Change::Built { prepared: true } => log(&format!(
                 "{}",
                 format!("The dev container is rebuilt with the new definition, ready for the next run of {}", agent.title)
                     .green()
+            )),
+            Change::Built { prepared: false } => log(&format!(
+                "The dev container is rebuilt with the new definition; the next run of {} finishes setting it up",
+                agent.title
             )),
             Change::Discarded => log(&format!("Discarded the change; {config} is back to the approved version")),
             Change::Unchanged => log("Nothing that affects the container changed"),

@@ -53,8 +53,12 @@ watch what it does or try a command in its environment.
    `AGENCY_DEV_CONTAINER_CONFIG` holds the definition's container path, and the agent is
    told it may edit it to get tools or folders. When the agent exits, the container is
    deleted. If the definition changed during the run, you're asked to approve it as
-   above: approved, its image is built, ready for the next run, and agency-dev-container
-   exits; declined, the definition (and Dockerfile) is restored to the approved version.
+   above: approved, its image is built and the container prepared for the next run: it
+   starts once, without forwarded ports, in the image store the next run uses, so the image
+   is imported there and the create commands fill the workspace and volumes (the start
+   commands don't run), then it's deleted and agency-dev-container exits. If preparing
+   fails you're warned, and the next run does it. Declined, the definition (and
+   Dockerfile) is restored to the approved version.
 
 ## Approval
 

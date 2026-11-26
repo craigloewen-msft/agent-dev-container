@@ -193,21 +193,49 @@ impl Session {
     }
 
     /// Applies a definition changed during the session for the next run, asking to approve
-    /// it first like [`Agents::up`]: if approved, its image is built; if declined, the
-    /// approved version is written back over the change. Nothing is started.
-    pub fn apply_change(&self) -> Result<Change> {
+    /// it first like [`Agents::up`]: if approved, its image is built and the container
+    /// prepared for a run in `cwd` ([`Session::prepare`]); if declined, the approved version
+    /// is written back over the change.
+    pub fn apply_change(&self, cwd: &Path) -> Result<Change> {
         let current = Source::read(&self.source.config, &self.workspace)?;
         match self.agents.approve(self.kind, &current, &self.workspace)? {
             Checked::Unchanged => Ok(Change::Unchanged),
             Checked::Approved => {
-                self.agents.build(&current, &self.workspace, false)?;
-                Ok(Change::Built)
+                let dev_container = self.agents.build(&current, &self.workspace, false)?;
+                Ok(Change::Built { prepared: self.prepare(&dev_container, cwd) })
             }
             Checked::Declined(approved) => {
                 approved.restore()?;
                 Ok(Change::Discarded)
             }
             Checked::Kept(_) => Ok(Change::NotReviewed),
+        }
+    }
+
+    /// Readies `dev_container` for the next run in `cwd`, so it starts as fast as it can:
+    /// starts it once, in the image store the next run will use, so MXC imports its image
+    /// there and its create commands run (filling the workspace and volumes), then deletes
+    /// it. Says whether that worked; a failure only warns, and the next run does it.
+    fn prepare(&self, dev_container: &DevContainer, cwd: &Path) -> bool {
+        let messages = &self.agents.messages;
+        let since = std::time::Instant::now();
+        let start = format!("Preparing the dev container for the next run: starting it from {}", dev_container.image());
+        let result = dev_container
+            .prepare_sandbox(cwd)
+            .and_then(|sandbox| sandbox.progress(messages.clone(), start).run("true"));
+        match result {
+            Ok(0) => {
+                messages.success(&format!("Prepared the dev container in {}", devcontainer::elapsed(since)));
+                true
+            }
+            Ok(code) => {
+                messages.warn(&format!("preparing the dev container failed (exit code {code}); the next run sets it up"));
+                false
+            }
+            Err(e) => {
+                messages.warn(&format!("could not prepare the dev container ({e}); the next run sets it up"));
+                false
+            }
         }
     }
 }
@@ -217,8 +245,9 @@ impl Session {
 pub enum Change {
     /// Nothing that matters changed (e.g. only comments or formatting).
     Unchanged,
-    /// The change was approved and its image built, ready for the next run.
-    Built,
+    /// The change was approved and its image built for the next run; `prepared` if the
+    /// image was also imported and the create commands run ([`Session::prepare`]).
+    Built { prepared: bool },
     /// The change was declined and the definition restored to the approved version.
     Discarded,
     /// There was no terminal to ask on; the change is reviewed on the next run.
