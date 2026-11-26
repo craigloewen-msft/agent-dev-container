@@ -34,6 +34,7 @@ Everything is under `%LOCALAPPDATA%\agency-dev-container\`:
 | `pty-shim\` | The embedded shim, by hash |
 | `images\` | Built dev container images (tars), by content hash, and `index.json`: each definition file's current image |
 | `store\` | MXC's image stores (`slot-<n>\storage.vhdx`), where runs import images and run containers: each run leases the first one no other run holds (`slot-<n>.lock`) |
+| `runs\` | The runs whose containers are running (`<session>.json`, held by `<session>.lock`), for `--attach` |
 | `features\` | Downloaded Features |
 
 ## Known limitations

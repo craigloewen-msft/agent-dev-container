@@ -3,6 +3,8 @@
 `agency-dev-container claude [options] [-- claude args]` runs
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) in the folder's
 [temporary dev container](../devcontainers.md). `--shell` runs `bash` instead.
+`--attach` opens a shell in the container a running `agency-dev-container claude` uses
+for the folder ([Attaching](../devcontainers.md#attaching)).
 
 * When it starts a session, claude gets `--append-system-prompt` telling it about its dev
   container (where the definition is, and that editing it gets it tools or folders). Not

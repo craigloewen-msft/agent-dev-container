@@ -13,6 +13,26 @@ and extra folders from its mounts.
 | `--config <file>` | Use this definition instead of the workspace's |
 | `--rebuild` | Rebuild the image from the definition, pulling the base image and features again |
 | `--shell` | Runs `bash` instead of the agent, e.g. `agency-dev-container claude --shell -c "sudo apt-get install -y jq"` |
+| `--attach` | Opens a shell in the container a run of the agent is already running for this folder (see [Attaching](#attaching)) |
+
+## Attaching
+
+`agency-dev-container claude --attach` opens a shell in the dev container another
+`agency-dev-container claude` is running for the same workspace (found like a run finds
+it), instead of starting a new one. Run it in a second terminal while claude runs, e.g. to
+watch what it does or try a command in its environment.
+
+* The shell is the container user's default shell (from `/etc/passwd`; else `bash`, else
+  `sh`), with the run's environment (proxy, git and `AGENCY_DEV_CONTAINER_CONFIG`
+  variables), in the current folder when it's in the workspace and in the workspace
+  otherwise. Arguments go to the shell: `agency-dev-container claude --attach -- -c "ps aux"`.
+* With several runs for the workspace, it attaches to the newest. With none, it fails
+  and starts nothing.
+* Exiting the shell leaves the run alone. When the run ends, its container is deleted, and
+  the attached shell with it.
+* It runs `wslc --session <run's session> exec -it`, so it needs the `wslc` CLI (WSL ≥ 3.0.5).
+  Runs record themselves in `%LOCALAPPDATA%\agency-dev-container\runs\` while their
+  container runs.
 
 ## What a run does
 

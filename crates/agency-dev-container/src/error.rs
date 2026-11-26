@@ -16,6 +16,10 @@ pub enum Error {
     #[error("{0}")]
     DevContainer(String),
 
+    /// There's no running dev container to attach to, or attaching to it failed.
+    #[error("{0}")]
+    Attach(String),
+
     /// The container ran past its timeout and was stopped.
     #[error("the container timed out and was stopped")]
     TimedOut,

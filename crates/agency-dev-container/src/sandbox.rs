@@ -69,6 +69,8 @@ pub struct Sandbox {
     setup: String,
     messages: Option<Messages>,
     start_message: Option<String>,
+    /// The workspace and agent the run is recorded for, for `--attach`.
+    attachable: Option<(PathBuf, &'static str)>,
 }
 
 /// IPv4 ranges the container can't reach: example.com's addresses (resolved 2026-11-24).
@@ -96,6 +98,8 @@ pub(crate) struct Run {
     /// Reports what the container left that git on Windows would run (see [`guard`]).
     pub(crate) guard: guard::Guard,
     _served: wsl::Served,
+    /// Records the run for `--attach` while it runs.
+    _record: Option<crate::attach::Record>,
 }
 
 impl Run {
@@ -141,6 +145,7 @@ impl Sandbox {
             setup: String::new(),
             messages: None,
             start_message: None,
+            attachable: None,
         }
     }
 
@@ -222,6 +227,13 @@ impl Sandbox {
             })
         });
         Some(Starting { messages, since: Instant::now(), import })
+    }
+
+    /// Records each run, while its container runs, as `agent`'s for host folder `workspace`,
+    /// so `agency-dev-container <agent> --attach` can open a shell in it ([`crate::attach`]).
+    pub(crate) fn attachable(mut self, workspace: impl Into<PathBuf>, agent: &'static str) -> Self {
+        self.attachable = Some((workspace.into(), agent));
+        self
     }
 
     /// Shares the user's config `config` with the container, live and read-write: the
@@ -391,6 +403,15 @@ impl Sandbox {
         let session = nfs::run_name();
         let volume_names: Vec<&str> = self.volumes.iter().map(|v| v.name.as_str()).collect();
         let store = crate::images::Store::lease(self.messages.as_ref(), &volume_names)?;
+        let record = self.attachable.as_ref().and_then(|(workspace, agent)| {
+            crate::attach::Record::create(&session, workspace, agent)
+                .inspect_err(|e| {
+                    if let Some(messages) = &self.messages {
+                        messages.warn(&format!("could not record the run, so --attach won't find it: {e}"));
+                    }
+                })
+                .ok()
+        });
         let volume_targets = self.volumes.iter().map(|v| v.container_path.clone()).collect();
         let mounting = (!served.mounts.is_empty())
             .then(|| nfs::Mounts::new(session.clone(), served.mounts.clone(), volume_targets));
@@ -435,7 +456,7 @@ impl Sandbox {
             named_volumes: self.volumes.clone(),
             ..Default::default()
         });
-        Ok((request, Run { session, store, nfs: mounting, guard, _served: served }))
+        Ok((request, Run { session, store, nfs: mounting, guard, _served: served, _record: record }))
     }
 
     /// Open egress minus [`BLOCKED_EGRESS`]. Deny rules make MXC route the container through

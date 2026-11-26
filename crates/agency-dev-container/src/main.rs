@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! agency-dev-container <agent> [--config <file>] [--rebuild] [--shell] [arguments...]
+//! agency-dev-container <agent> --attach [shell arguments...]
 //! ```
 //!
 //! [`agents`] finds the workspace (the nearest folder with a `.devcontainer`, else the git
@@ -14,7 +15,8 @@
 //! runs it in a fresh container, deleted when the run ends. The agent uses the user's
 //! Windows config, shared live ([`HostConfig`]), and is told where its definition is; when
 //! it changes during a run, the changes are reviewed after the run (after asking): approved,
-//! the image is rebuilt for the next run; declined, the definition is restored.
+//! the image is rebuilt for the next run; declined, the definition is restored. `--attach`
+//! opens a shell in the container another run is running for the folder ([`attach`]).
 //!
 //! [`Sandbox`] runs a container through `mxc_sdk`'s WSLC backend with network access (except
 //! to a hard-coded block list),
@@ -31,6 +33,7 @@
 compile_error!("agency-dev-container runs on Windows");
 
 mod agents;
+mod attach;
 mod config;
 mod console;
 mod devcontainer;
@@ -83,6 +86,9 @@ struct RunArgs {
     /// Run bash instead of the agent
     #[arg(long)]
     shell: bool,
+    /// Open a shell in this folder's running dev container instead of starting one
+    #[arg(long, conflicts_with_all = ["shell", "config", "rebuild"])]
+    attach: bool,
     /// Arguments for the agent (or bash)
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ARGS")]
     args: Vec<String>,
@@ -95,7 +101,13 @@ fn command() -> clap::Command {
             .about(format!("Run {} in a temporary dev container for this folder", agent.title))
             .after_help(format!("Use `agency-dev-container {} -- --help` for {}'s own help.", agent.name, agent.program))
             .mut_arg("shell", |a| a.help(format!("Run bash instead of {}", agent.program)))
-            .mut_arg("args", |a| a.help(format!("Arguments for {} (or bash)", agent.program)));
+            .mut_arg("attach", |a| {
+                a.help(format!(
+                    "Open a shell in the dev container another `agency-dev-container {}` runs for this folder",
+                    agent.name
+                ))
+            })
+            .mut_arg("args", |a| a.help(format!("Arguments for {} (or the shell)", agent.program)));
         cli.subcommand(run)
     })
 }
@@ -126,6 +138,9 @@ fn cwd() -> anyhow::Result<std::path::PathBuf> {
 /// during the run, the change is reviewed and built for the next run (or discarded).
 fn run(agent: &'static Supported, args: RunArgs) -> anyhow::Result<i32> {
     let cwd = cwd()?;
+    if args.attach {
+        return Ok(attach::attach(agent.name, &cwd, &args.args, log)?);
+    }
     let session = agents().up(agent, &args.container, &cwd)?;
     log(&format!(
         "Using a temporary dev container; what you install outside the definition is gone when {} exits",

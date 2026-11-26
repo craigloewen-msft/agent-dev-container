@@ -10,6 +10,7 @@ agency-dev-container claude                        # Claude Code in a temporary 
 agency-dev-container claude --rebuild              # rebuild the image, pulling the base image and features again
 agency-dev-container claude --config ..\other.json # use another definition
 agency-dev-container claude --shell                # bash instead of claude
+agency-dev-container claude --attach               # a shell in the container claude is running for this folder
 agency-dev-container claude -- --help              # everything after agency-dev-container's options goes to claude
 ```
 

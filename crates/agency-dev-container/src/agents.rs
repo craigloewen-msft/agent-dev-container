@@ -174,7 +174,11 @@ impl Session {
     /// and environment.
     pub fn sandbox(&self, cwd: &Path) -> Result<Sandbox> {
         let start = format!("Starting a temporary container from {}", self.dev_container.image());
-        Ok(self.dev_container.sandbox(cwd)?.progress(self.agents.messages.clone(), start))
+        Ok(self
+            .dev_container
+            .sandbox(cwd)?
+            .progress(self.agents.messages.clone(), start)
+            .attachable(&self.workspace, self.kind.name))
     }
 
     /// What the container runs.
