@@ -3,7 +3,7 @@
 //!
 //! A [`Config`] (the definition, checked against what MXC can do) is built into a
 //! [`DevContainer`]: the image (the definition's image or Dockerfile, plus its features),
-//! and everything needed to run it — environment, shares, lifecycle commands.
+//! and everything needed to run it — environment, shares, volumes, lifecycle commands.
 //! [`agents`](crate::agents) runs a fresh container from it for every run. A definition is
 //! only built once the user approved it ([`approval`]).
 
@@ -101,6 +101,9 @@ pub struct DevContainer {
     workspace: PathBuf,
     config: PathBuf,
     shares: Vec<(PathBuf, Access)>,
+    volumes: Vec<config::Volume>,
+    /// The `(uid, gid)` new volumes are owned by: the image's user's.
+    volume_owner: Option<(u32, u32)>,
     /// `(windows port, container port)` forwards.
     ports: Vec<(u16, u16)>,
     create_commands: Vec<Command>,
@@ -110,7 +113,9 @@ pub struct DevContainer {
 /// Builds `config`'s image (or reuses it) and resolves everything else needed to run it.
 pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContainer> {
     let features = build::features(config, options.rebuild, options.messages)?;
-    let image = build::image(config, &features, options.image_name, options.rebuild, options.messages)?;
+    let mut image = build::image(config, &features, options.image_name, options.rebuild, options.messages)?;
+    let volume_owner =
+        if config.volumes.is_empty() { None } else { build::owner(&mut image, options.messages) };
     let environment = image.merged.environment(&image.env);
 
     let (mut create_commands, mut start_commands) = (Vec::new(), Vec::new());
@@ -131,6 +136,8 @@ pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContai
         workspace: config.workspace().to_path_buf(),
         config: config.path().to_path_buf(),
         shares: config.shares.clone(),
+        volumes: config.volumes.clone(),
+        volume_owner,
         ports: config.ports.clone(),
         create_commands,
         start_commands,
@@ -165,6 +172,9 @@ impl DevContainer {
             .working_dir(start);
         for (path, access) in &self.shares {
             sandbox = sandbox.share(path, *access);
+        }
+        for volume in &self.volumes {
+            sandbox = sandbox.volume(&volume.name, &volume.target, volume.read_only, self.volume_owner);
         }
         for (windows, container) in &self.ports {
             sandbox = sandbox.forward_port(*windows, *container);

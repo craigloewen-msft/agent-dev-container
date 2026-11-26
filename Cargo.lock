@@ -735,7 +735,6 @@ dependencies = [
 [[package]]
 name = "mxc-sdk"
 version = "1.1.0"
-source = "git+https://github.com/microsoft/mxc?rev=e6960f74a561abcbd6b70286e21ea81db3ef8cd6#e6960f74a561abcbd6b70286e21ea81db3ef8cd6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

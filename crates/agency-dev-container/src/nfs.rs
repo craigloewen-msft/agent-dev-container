@@ -11,7 +11,9 @@
 //! in the VM whose command line has the token (in another mount namespace than the VM's),
 //! enters its mount namespace with `nsenter -m`, and makes each mount point and mount there.
 //! Checks of what is already mounted read `/proc/PID/mounts` from the VM's side, because
-//! inside the namespace `/proc/self` belongs to the container's PID namespace.
+//! inside the namespace `/proc/self` belongs to the container's PID namespace. Named volumes
+//! inside an NFS mount (e.g. `node_modules` in the workspace) are mounted by Docker before it,
+//! so they're bound aside and back on top of it, and the command also waits for that.
 
 use crate::{Error, Result};
 use std::hash::{BuildHasher, Hasher};
@@ -59,28 +61,61 @@ pub(crate) struct Mounts {
     /// The token's part after [`TOKEN_PREFIX`].
     token: String,
     mounts: Vec<NfsMount>,
+    /// The container paths of the run's named volumes. Docker mounts them before the NFS
+    /// mounts are made, so one inside an NFS mount is moved on top of it.
+    volumes: Vec<String>,
 }
 
 impl Mounts {
-    /// `mounts` (outer folders first) for the run in MXC session `session`.
-    pub(crate) fn new(session: String, mounts: Vec<NfsMount>) -> Self {
-        Self { session, token: random_hex(), mounts }
+    /// `mounts` (outer folders first) for the run in MXC session `session`, which has named
+    /// volumes at container paths `volumes`.
+    pub(crate) fn new(session: String, mounts: Vec<NfsMount>, mut volumes: Vec<String>) -> Self {
+        // Outer volumes first, so they're moved back before the ones inside them.
+        volumes.sort();
+        Self { session, token: random_hex(), mounts, volumes }
     }
 
     pub(crate) fn mounts(&self) -> &[NfsMount] {
         &self.mounts
     }
 
+    /// The volumes inside NFS mount `mount`.
+    fn volumes_in<'a>(&'a self, mount: &'a NfsMount) -> impl Iterator<Item = &'a str> {
+        self.volumes.iter().map(|v| v.as_str()).filter(move |v| is_under(v, target(mount)))
+    }
+
     /// Shell code, run first in the container, that waits until every mount is in place.
     pub(crate) fn wait(&self) -> String {
         let mut script = format!("__adc_run={TOKEN_PREFIX}{}; ", self.token);
-        for mount in &self.mounts {
-            let needle = sh_quote(&format!(" {} nfs ", mounts_escape(target(mount))));
-            script += &format!(
-                "__adc_i=0; while ! grep -qF -- {needle} /proc/self/mounts; do \
+        let wait = |condition: String, what: &str| {
+            format!(
+                "__adc_i=0; while ! {condition}; do \
                  __adc_i=$((__adc_i+1)); if [ \"$__adc_i\" -ge {WAIT_TENTHS} ]; then \
                  echo {msg} >&2; exit 125; fi; sleep 0.1; done; ",
-                msg = sh_quote(&format!("agency-dev-container: the NFS mount {} did not appear", target(mount))),
+                msg = sh_quote(&format!("agency-dev-container: {what} did not appear")),
+            )
+        };
+        for mount in &self.mounts {
+            let needle = sh_quote(&format!(" {} nfs ", mounts_escape(target(mount))));
+            script += &wait(
+                format!("grep -qF -- {needle} /proc/self/mounts"),
+                &format!("the NFS mount {}", target(mount)),
+            );
+        }
+        // A volume is in place once it's mounted after every NFS mount around it.
+        for volume in &self.volumes {
+            let around: Vec<&NfsMount> = self.mounts.iter().filter(|m| is_under(volume, target(m))).collect();
+            if around.is_empty() {
+                continue;
+            }
+            let needle = sh_quote(&format!(" {} ", mounts_escape(volume)));
+            let mut patterns = format!("-e {needle}");
+            for mount in around {
+                patterns += &format!(" -e {}", sh_quote(&format!(" {} nfs ", mounts_escape(target(mount)))));
+            }
+            script += &wait(
+                format!("grep -F {patterns} /proc/self/mounts | tail -n 1 | grep -qF -- {needle}"),
+                &format!("the volume at {volume}"),
             );
         }
         script + "unset __adc_run __adc_i; "
@@ -145,14 +180,29 @@ impl Mounts {
         for mount in &self.mounts {
             let target = target(mount);
             let server = format!("{}/{}", mount.address, mount.port);
+            // Volumes inside the mount are bound aside before it hides them, and back on top
+            // after (at a folder made in the export if it has none).
+            let (mut aside, mut back) = (String::new(), String::new());
+            for (i, volume) in self.volumes_in(mount).enumerate() {
+                let v = sh_quote(volume);
+                aside += &format!(
+                    "A{i}=$(nsenter -t \"$PID\" -m mktemp -d); nsenter -t \"$PID\" -m mount --bind {v} \"$A{i}\"; "
+                );
+                back += &format!(
+                    "nsenter -t \"$PID\" -m mkdir -p {v} || {{ echo {cannot} >&2; exit 1; }}; \
+                     nsenter -t \"$PID\" -m mount --bind \"$A{i}\" {v}; \
+                     nsenter -t \"$PID\" -m umount \"$A{i}\"; nsenter -t \"$PID\" -m rmdir \"$A{i}\"; ",
+                    cannot = sh_quote(&format!("cannot make the folder for the volume at {volume} in {target}")),
+                );
+            }
             script += &format!(
                 "T={t}; M={m}; \
                  i=0; until timeout 1 sh -c {probe} 2>/dev/null; do i=$((i+1)); \
                  if [ $i -ge 40 ]; then echo {unreachable} >&2; exit 1; fi; sleep 0.25; done; \
                  if grep -F -- \" $M nfs \" /proc/$PID/mounts | grep -qF -- {port_opt}; then :; else \
                  if grep -qF -- \" $M nfs \" /proc/$PID/mounts; then nsenter -t \"$PID\" -m umount -l \"$T\"; fi; \
-                 nsenter -t \"$PID\" -m mkdir -p \"$T\"; \
-                 nsenter -t \"$PID\" -m mount -i -t nfs -o {opts} {source} \"$T\"; fi; ",
+                 {aside}nsenter -t \"$PID\" -m mkdir -p \"$T\"; \
+                 nsenter -t \"$PID\" -m mount -i -t nfs -o {opts} {source} \"$T\"; {back}fi; ",
                 t = sh_quote(target),
                 m = sh_quote(&mounts_escape(target)),
                 probe = sh_quote(&format!("exec 3<>/dev/tcp/{server}")),
@@ -194,6 +244,11 @@ fn target(mount: &NfsMount) -> &str {
         "" => "/",
         path => path,
     }
+}
+
+/// Whether container path `path` is inside folder `dir` (and not `dir` itself).
+fn is_under(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir).is_some_and(|rest| dir == "/" && !rest.is_empty() || rest.starts_with('/'))
 }
 
 fn options(mount: &NfsMount) -> String {

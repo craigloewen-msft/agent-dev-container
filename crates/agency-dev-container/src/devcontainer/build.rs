@@ -32,6 +32,9 @@ pub(crate) struct Image {
     pub env: Vec<(String, String)>,
     /// The user it runs as (`remoteUser`).
     pub user: String,
+    /// That user's `(uid, gid)`, looked up by [`owner`] when a definition has volumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<(u32, u32)>,
     /// The definition merged with the base image's metadata and the features.
     #[serde(skip)]
     pub merged: Merged,
@@ -174,9 +177,8 @@ pub(crate) fn image(
             return Err(Error::io(format!("saving {}", tar.display()), e));
         }
     }
-    let image = Image { tag, base, tar, env: built.env, user: users.remote, merged };
-    let text = serde_json::to_string_pretty(&image).expect("images serialize");
-    std::fs::write(&sidecar, text).map_err(|e| Error::io(format!("writing {}", sidecar.display()), e))?;
+    let image = Image { tag, base, tar, env: built.env, user: users.remote, owner: None, merged };
+    write_sidecar(&image)?;
     let bytes = file_size(&image.tar);
     messages.success(&format!(
         "Exported image {} ({}) in {}",
@@ -185,6 +187,55 @@ pub(crate) fn image(
         super::elapsed(started)
     ));
     Ok(image)
+}
+
+/// The `(uid, gid)` `image` runs as, which its volumes are created owned by so its user can
+/// write to them. It's looked up once, by running the image, and kept with the image; when
+/// that fails it's warned about, and volumes are created owned by root.
+pub(crate) fn owner(image: &mut Image, messages: &Messages) -> Option<(u32, u32)> {
+    if image.owner.is_some() {
+        return image.owner;
+    }
+    let output = wslc()
+        .args(["run", "--rm", "--entrypoint", "sh", &image.tag, "-c", "id -u; id -g"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output();
+    let ids = output.as_ref().ok().filter(|o| o.status.success()).and_then(|o| {
+        let text = String::from_utf8_lossy(&o.stdout);
+        let mut ids = text.split_whitespace().map(|id| id.parse::<u32>().ok());
+        Some((ids.next()??, ids.next()??))
+    });
+    let Some(ids) = ids else {
+        let why = match &output {
+            Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
+            Err(e) => e.to_string(),
+        };
+        messages.warn(&format!(
+            "could not find the uid of {} in {}, so new volumes are owned by root: {why}",
+            image.user, image.tag
+        ));
+        return None;
+    };
+    image.owner = Some(ids);
+    if let Err(e) = write_sidecar(image) {
+        messages.warn(&format!("could not save the uid of {}: {e}", image.user));
+    }
+    image.owner
+}
+
+/// Writes `image`'s sidecar (`images\<id>.json`, beside its tar) under a unique name and
+/// renames it, so a concurrent run never reads a partial one.
+fn write_sidecar(image: &Image) -> Result<()> {
+    let sidecar = image.tar.with_extension("json");
+    let partial = image.tar.with_extension(format!("{}.{}.partial", std::process::id(), unique()));
+    let text = serde_json::to_string_pretty(image).expect("images serialize");
+    std::fs::write(&partial, text).map_err(|e| Error::io(format!("writing {}", partial.display()), e))?;
+    std::fs::rename(&partial, &sidecar).map_err(|e| {
+        let _ = std::fs::remove_file(&partial);
+        Error::io(format!("writing {}", sidecar.display()), e)
+    })
 }
 
 /// The base image reference: the definition's `image` (pulled when it's missing or on

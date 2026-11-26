@@ -65,6 +65,7 @@ are. So the version that runs is always one you approved:
 | `containerEnv`, `remoteEnv` | Process environment; image metadata (`devcontainer.metadata` label) merges first |
 | `containerUser`, `remoteUser` | The user everything runs as (the image's last `USER`) |
 | `mounts` with `type=bind` | Extra shares: `source` is the Windows path, `target` must be its WSL path (`/mnt/d/...`); `readonly` works. In a [WSL distro](wsl.md) workspace, a Linux `source` is a distro folder and `target` must be the same path |
+| `mounts` with `type=volume` | Named volumes that last across runs, for folders to keep but not share with Windows, e.g. `"source=${devcontainerId}-node_modules,target=${containerWorkspaceFolder}/node_modules,type=volume"`. See [Volumes](#volumes) |
 | `onCreateCommand`, `updateContentCommand`, `postCreateCommand` | Every run (each is a new container), in the workspace; a failure stops the run |
 | `forwardPorts`, `appPort` | Windows `127.0.0.1:<port>` forwards to the container's port (MXC port mappings, TCP, relayed by MXC's filtering proxy, so network filtering stays on). `appPort` takes Docker's `windows:container` form. Like Docker's `-p`, only servers listening on `0.0.0.0` are reachable, so start dev servers with e.g. `vite --host`. If a port is already in use on Windows, the run goes without that port, with a warning. From a WSL distro, `localhost:<port>` reaches it only with mirrored networking; use a Windows browser otherwise |
 | `postStartCommand`, `postAttachCommand` | Every run; a failure warns |
@@ -73,9 +74,40 @@ are. So the version that runs is always one you approved:
 Warned about and ignored: `initializeCommand` (never runs on the host), `runArgs`,
 `privileged`, `capAdd`, `securityOpt`, `init`, `portsAttributes`, other hosts' ports in
 `forwardPorts`, `workspaceMount`, a different
-`workspaceFolder`, volume mounts, feature container settings. Compose definitions fail.
+`workspaceFolder`, volume mounts without a `source` (they'd be gone after every run), other
+mount types (`tmpfs`, ...), feature container settings. Compose definitions fail.
 Parsing, features and merging come from the [`devcontainer-spec`](../crates/devcontainer-spec)
 crate.
+
+## Volumes
+
+A `type=volume` mount keeps a container folder across runs in a disk of its own, without
+sharing it with Windows. It suits dependencies and caches that are slow on a share and don't
+need to be on Windows, such as `node_modules` in the workspace:
+
+```jsonc
+"mounts": [
+  "source=${devcontainerId}-node_modules,target=${containerWorkspaceFolder}/node_modules,type=volume"
+]
+```
+
+* `source` names the volume: letters, digits, `_`, `.` and `-`, starting with a letter or
+  digit. Case is ignored. Definitions that use the same name share the volume, so include
+  `${devcontainerId}` (or `${localWorkspaceFolderBasename}`) to keep it to one workspace.
+* The first run that uses a volume creates it, up to 128 GB, growing as it's used. It's owned
+  by the container's user, and filled with what the image has at `target`, if anything.
+  `readonly` mounts it read-only.
+* The volume hides that folder of the workspace in the container: Windows keeps its own
+  `node_modules` (an empty folder is made for the mount if there's none), and the container
+  sees the volume's.
+* Volumes live in the run's MXC store (`store\slot-<n>\volumes\<name>.vhdx`), so a run uses
+  the free store that has its volumes. A run alongside another that holds that store gets a
+  new, empty volume in its own store (the run says which volumes are new). A store that
+  passes 20 GB is deleted with its volumes (only its image disk counts toward that), and so
+  is an unused store other than the first after 30 days. To start a volume over, give it a
+  new name.
+* In a [WSL distro](wsl.md) workspace, a volume inside the workspace is moved on top of the
+  NFS mount of the workspace before the command starts.
 
 ## Need to know
 

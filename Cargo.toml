@@ -17,10 +17,16 @@ rust-version = "1.93"
 [workspace.dependencies]
 devcontainer-spec = { path = "crates/devcontainer-spec", version = "0.1.0" }
 agency-dev-container-protocol = { path = "crates/agency-dev-container-protocol", version = "0.1.0" }
-mxc-sdk = { git = "https://github.com/microsoft/mxc", rev = "e6960f74a561abcbd6b70286e21ea81db3ef8cd6", features = ["wslc"] }
+mxc-sdk = { git = "https://github.com/microsoft/mxc", rev = "2fe492585ec60c0606ecd6fdcf84ecccb623fa72", features = ["wslc"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2"
+
+# Temporary: named volume support (WslcConfig::named_volumes) is on MXC branch
+# user/crloewen/wslc-named-volumes, on top of the rev above. Remove this and bump the rev once
+# it's merged.
+[patch."https://github.com/microsoft/mxc"]
+mxc-sdk = { path = "../../mxc/src/mxc-sdk" }
 
 [profile.release]
 lto = "thin"

@@ -1,6 +1,7 @@
 //! A workspace's `devcontainer.json` (parsed by [`devcontainer_spec`]), checked against
-//! what MXC can do: the workspace is shared at its WSL path, bind mounts become shares, and
-//! container settings MXC owns are warned about and ignored.
+//! what MXC can do: the workspace is shared at its WSL path, bind mounts become shares, named
+//! volume mounts become MXC named volumes, and container settings MXC owns are warned about
+//! and ignored.
 
 use super::approval::{Dockerfile, Source};
 use crate::paths::{self, Access};
@@ -16,11 +17,29 @@ pub struct Config {
     workspace: PathBuf,
     pub(crate) spec: DevContainerConfig,
     pub(crate) shares: Vec<(PathBuf, Access)>,
+    /// Named volumes (`type=volume` mounts), which last across runs.
+    pub(crate) volumes: Vec<Volume>,
     /// Ports forwarded from Windows `localhost`, as `(windows port, container port)`, sorted.
     pub(crate) ports: Vec<(u16, u16)>,
     /// The approved Dockerfile, when the definition came from a [`Source`].
     dockerfile: Option<Dockerfile>,
     warnings: Vec<String>,
+}
+
+/// A named volume: a disk in the run's image store, created empty on first use (then filled
+/// with what the image has at `target`) and kept across runs, e.g. for `node_modules`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Volume {
+    pub name: String,
+    /// The absolute container path, without a trailing `/`.
+    pub target: String,
+    pub read_only: bool,
+}
+
+/// Whether `name` is a valid volume name (as Docker's: `[A-Za-z0-9][A-Za-z0-9_.-]*`).
+fn is_volume_name(name: &str) -> bool {
+    name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
 
 impl Config {
@@ -104,10 +123,42 @@ impl Config {
             warn(format!("workspaceFolder {folder} is ignored: the workspace is always at {container_workspace}"));
         }
         let mut shares = Vec::new();
+        let mut volumes: Vec<Volume> = Vec::new();
         for mount in &spec.mounts {
             let target = mount.target.as_deref().unwrap_or_default();
+            if mount.kind == "volume" {
+                let Some(name) = mount.source.as_deref().filter(|s| !s.is_empty()) else {
+                    warn(format!(
+                        "volume mount at {target} has no source; name it (e.g. source=${{devcontainerId}}-cache) \
+                         to keep it across runs, ignored"
+                    ));
+                    continue;
+                };
+                if !is_volume_name(name) {
+                    return Err(invalid(format!(
+                        "invalid volume name {name}: use letters, digits, _, . and - (starting with a letter or digit)"
+                    )));
+                }
+                if !target.starts_with('/') || target.trim_end_matches('/').is_empty() {
+                    return Err(invalid(format!(
+                        "volume {name} must be mounted at an absolute path other than /, not {target:?}"
+                    )));
+                }
+                let target = target.trim_end_matches('/');
+                volumes.push(Volume {
+                    // WSLC keeps a volume in a file named after it, and Windows file names
+                    // ignore case, so volume names do too.
+                    name: name.to_ascii_lowercase(),
+                    target: target.to_string(),
+                    read_only: mount.read_only,
+                });
+                continue;
+            }
             let (true, Some(source)) = (mount.kind == "bind", &mount.source) else {
-                warn(format!("mount at {target} is not a bind mount; only bind mounts are supported, ignored"));
+                warn(format!(
+                    "mount at {target} is a {} mount; only bind and volume mounts are supported, ignored",
+                    mount.kind
+                ));
                 continue;
             };
             let source = PathBuf::from(paths::host_path(&paths::definition_path(source, &workspace))?);
@@ -125,7 +176,7 @@ impl Config {
             shares.push((source, if mount.read_only { Access::ReadOnly } else { Access::ReadWrite }));
         }
         let ports = ports(&spec, &mut warn).map_err(invalid)?;
-        Ok(Config { path: path.to_path_buf(), workspace, spec, shares, ports, dockerfile: None, warnings })
+        Ok(Config { path: path.to_path_buf(), workspace, spec, shares, volumes, ports, dockerfile: None, warnings })
     }
 
     /// The Dockerfile the base image is built from, if any: its path and the text to build

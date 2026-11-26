@@ -168,7 +168,9 @@ fn hint(session: &Session) -> Result<String> {
     Ok(format!(
         "You run in a dev container defined by {config} (also in ${CONFIG_ENV}), a standard devcontainer.json. \
          Packages you install directly last only until you exit. To change your environment \
-         for good, edit that file: features or postCreateCommand for tools, {mounts} for other host folders. \
+         for good, edit that file: features or postCreateCommand for tools, {mounts} for other host folders, \
+         mounts with type=volume (source = a volume name, target = a container path) to keep a folder such as \
+         node_modules across runs without sharing it. \
          When you exit, the user is shown the \
          changes and asked to approve them (nothing in the file is used until they do), and this \
          conversation continues in a new container built from it. Tell the user when you've changed it. \

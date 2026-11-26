@@ -9,8 +9,9 @@ use crate::shim;
 use crate::wsl;
 use crate::{Error, Result};
 use mxc_sdk::v1::{
-    configs::WslcConfig, ContainerRequest, Containment, FilesystemPolicy, NetworkAction,
-    NetworkEgressPolicy, NetworkIngressPolicy, NetworkPeerPolicy, NetworkPolicy, NetworkRulePolicy,
+    configs::{WslcConfig, WslcNamedVolume},
+    ContainerRequest, Containment, FilesystemPolicy, NetworkAction, NetworkEgressPolicy, NetworkIngressPolicy,
+    NetworkPeerPolicy, NetworkPolicy, NetworkRulePolicy,
 };
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -60,6 +61,7 @@ pub struct Sandbox {
     image_tar: Option<PathBuf>,
     working_dir: Option<PathBuf>,
     shares: Vec<(PathBuf, Access)>,
+    volumes: Vec<WslcNamedVolume>,
     ports: Vec<(u16, u16)>,
     env: Vec<(String, String)>,
     configs: Vec<HostConfig>,
@@ -131,6 +133,7 @@ impl Sandbox {
             image_tar: None,
             working_dir: None,
             shares: Vec::new(),
+            volumes: Vec::new(),
             ports: Vec::new(),
             env: Vec::new(),
             configs: Vec::new(),
@@ -185,7 +188,18 @@ impl Sandbox {
                 messages.info(&format!("Sharing {}", shares.join(", ")));
             }
         }
-        if let Containment::Wslc(WslcConfig { port_mappings, .. }) = &request.containment {
+        if let Containment::Wslc(WslcConfig { port_mappings, named_volumes, .. }) = &request.containment {
+            if !named_volumes.is_empty() {
+                let volumes: Vec<String> = named_volumes
+                    .iter()
+                    .map(|v| {
+                        let new = if run.store.has_volume(&v.name) { "" } else { "new " };
+                        let ro = if v.read_only { ", read-only" } else { "" };
+                        format!("{} ({new}volume {}{ro})", v.container_path, v.name)
+                    })
+                    .collect();
+                messages.info(&format!("Keeping {} in {}", volumes.join(", "), run.store.dir().display()));
+            }
             if !port_mappings.is_empty() {
                 let ports: Vec<String> =
                     port_mappings.iter().map(|p| crate::devcontainer::port_text(*p)).collect();
@@ -251,6 +265,22 @@ impl Sandbox {
     /// read-write one) overrides it for that subtree.
     pub fn share(mut self, path: impl Into<PathBuf>, access: Access) -> Self {
         self.shares.push((path.into(), access));
+        self
+    }
+
+    /// Mounts named volume `name` at container path `target`. A volume is a disk in the run's
+    /// image store that lasts across runs, made the first time a run uses it (owned by
+    /// `owner`, a `(uid, gid)`, or root) and filled with what the image has at `target`. Use
+    /// it for folders that should be kept but not shared, e.g. `node_modules`. Runs prefer the
+    /// store that has their volumes; a run in another store gets new, empty ones.
+    pub(crate) fn volume(
+        mut self,
+        name: impl Into<String>,
+        target: impl Into<String>,
+        read_only: bool,
+        owner: Option<(u32, u32)>,
+    ) -> Self {
+        self.volumes.push(WslcNamedVolume { name: name.into(), container_path: target.into(), read_only, owner });
         self
     }
 
@@ -359,8 +389,11 @@ impl Sandbox {
         // MXC names the run's session after its container, which the mounts are made and old
         // images removed through.
         let session = nfs::run_name();
-        let store = crate::images::Store::lease(self.messages.as_ref())?;
-        let mounting = (!served.mounts.is_empty()).then(|| nfs::Mounts::new(session.clone(), served.mounts.clone()));
+        let volume_names: Vec<&str> = self.volumes.iter().map(|v| v.name.as_str()).collect();
+        let store = crate::images::Store::lease(self.messages.as_ref(), &volume_names)?;
+        let volume_targets = self.volumes.iter().map(|v| v.container_path.clone()).collect();
+        let mounting = (!served.mounts.is_empty())
+            .then(|| nfs::Mounts::new(session.clone(), served.mounts.clone(), volume_targets));
         if let Some(mounting) = &mounting {
             command = mounting.wait() + &command;
         }
@@ -399,6 +432,7 @@ impl Sandbox {
             memory_mb: Some(memory_mb),
             port_mappings,
             storage_path: Some(store.dir().to_string_lossy().into_owned()),
+            named_volumes: self.volumes.clone(),
             ..Default::default()
         });
         Ok((request, Run { session, store, nfs: mounting, guard, _served: served }))

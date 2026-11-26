@@ -11,7 +11,8 @@
 //! [`STORE_CAP`]; the next run imports its image again.
 //!
 //! A store can only be used by one live session, so concurrent runs each lease their own
-//! ([`Store::lease`]): `store\slot-<n>`, the first one no other run holds.
+//! ([`Store::lease`]): `store\slot-<n>`, the first one no other run holds, preferring one
+//! with the run's named volumes (`store\slot-<n>\volumes\<name>.vhdx`), which live in a store.
 //!
 //! Everything here is best effort: a failure never stops a run.
 
@@ -244,11 +245,12 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    /// Leases the first store no other run holds, after removing the shared store
+    /// Leases a store no other run holds: the first one with the most of `volumes` (the run's
+    /// named volumes, which live in a store), after removing the shared store
     /// agency-dev-container used before (once). It's deleted first when its disk passed
-    /// [`STORE_CAP`], and so are other unused stores not used for [`KEEP_DAYS`]; both are
-    /// reported to `messages`.
-    pub(crate) fn lease(messages: Option<&Messages>) -> Result<Store> {
+    /// [`STORE_CAP`] (volumes included), and so are other unused stores not used for
+    /// [`KEEP_DAYS`]; both are reported to `messages`.
+    pub(crate) fn lease(messages: Option<&Messages>, volumes: &[&str]) -> Result<Store> {
         remove_old_store();
         let root = stores_dir();
         std::fs::create_dir_all(&root).map_err(|e| Error::io(format!("creating {}", root.display()), e))?;
@@ -257,10 +259,24 @@ impl Store {
                 messages.info(&text);
             }
         };
-        for slot in 0..STORE_SLOTS {
+        let slot_dir = |slot: usize| root.join(format!("slot-{slot}"));
+        let held = |slot: usize| volumes.iter().filter(|v| has_volume(&slot_dir(slot), v)).count();
+        // Stable, so stores with as many of the volumes stay in slot order.
+        let mut order: Vec<usize> = (0..STORE_SLOTS).collect();
+        order.sort_by_key(|&slot| std::cmp::Reverse(held(slot)));
+        for &slot in &order {
             let Some(store) = Store::try_slot(&root, slot)? else { continue };
-            if slot > 0 {
-                info(format!("Another run is using the image store, so this one uses {}", store.dir.display()));
+            if slot != order[0] {
+                info(format!(
+                    "Another run is using the image store {}, so this one uses {}",
+                    slot_dir(order[0]).display(),
+                    store.dir.display()
+                ));
+            }
+            if !store.disk().exists() {
+                // A volume's disk is useless without the store that knows it, and in the way
+                // of a new one.
+                let _ = std::fs::remove_dir_all(store.dir.join("volumes"));
             }
             let size = crate::progress::file_size(&store.disk());
             if size > STORE_CAP && store.clear() {
@@ -313,6 +329,11 @@ impl Store {
         self.dir.join("storage.vhdx")
     }
 
+    /// Whether the store has named volume `name`.
+    pub(crate) fn has_volume(&self, name: &str) -> bool {
+        has_volume(&self.dir, name)
+    }
+
     /// Deletes the store (it's held, so nothing uses it), and says whether it did.
     fn clear(&self) -> bool {
         std::fs::remove_file(self.disk()).is_ok() && {
@@ -320,6 +341,12 @@ impl Store {
             true
         }
     }
+}
+
+/// Whether store folder `dir` has named volume `name`: WSLC keeps each in
+/// `volumes\<name>.vhdx`.
+fn has_volume(dir: &Path, name: &str) -> bool {
+    dir.join("volumes").join(format!("{name}.vhdx")).is_file()
 }
 
 fn disk_in_use(disk: &Path) -> bool {
