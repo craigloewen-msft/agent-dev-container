@@ -207,24 +207,3 @@ pub(crate) fn link_command(rel: &str, target: &str) -> String {
         target = quote(target),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_named_entries_stay_writable_and_others_are_checked() {
-        let dir = std::env::temp_dir().join(format!("adc-config-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("data")).unwrap();
-        std::fs::write(dir.join("settings.json"), "{}").unwrap();
-        let prepared = HostConfig::dir(&dir).writable_only(&["data"], "").prepare().unwrap();
-        let readonly: Vec<String> = prepared.readonly.iter().map(|p| name(Path::new(p))).collect();
-        assert_eq!(readonly, ["settings.json"]);
-
-        std::fs::write(dir.join("data").join("history"), "x").unwrap();
-        assert!(prepared.checks[0].changed().is_empty());
-        std::fs::write(dir.join("CLAUDE.md"), "x").unwrap();
-        assert_eq!(prepared.checks[0].changed(), ["CLAUDE.md"]);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-}

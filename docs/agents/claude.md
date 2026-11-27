@@ -10,7 +10,7 @@ for the folder ([Attaching](../devcontainers.md#attaching)).
   container (where the definition is, and that editing it gets it tools or folders). Not
   for its own subcommands (`claude mcp`, `claude update`, …).
 * When its definition changed during a run, you're asked to approve the change after
-  claude exits. If you approve, the image is rebuilt and imported for the next run (start
+  claude exits. If you approve, the image is rebuilt into the image store for the next run (start
   claude again, e.g. with `-- --continue`, to pick up the conversation); if not, the change
   is discarded.
 

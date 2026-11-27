@@ -76,6 +76,8 @@ pub(crate) struct BuildOptions<'a> {
     pub image_name: &'a str,
     /// Pull the base image and fetch the features again.
     pub rebuild: bool,
+    /// The MXC store the image is for, built straight into it when it exists.
+    pub store: Option<&'a crate::images::Store>,
     pub messages: &'a Messages,
 }
 
@@ -92,7 +94,8 @@ pub struct DevContainer {
     image: String,
     /// The image it's built on.
     base: String,
-    image_tar: PathBuf,
+    /// Its tar for MXC to import, when the store doesn't have it.
+    image_tar: Option<PathBuf>,
     user: String,
     /// The image's `ENV`, which MXC drops once any variable is set, so it's set explicitly.
     image_env: Vec<(String, String)>,
@@ -113,7 +116,8 @@ pub struct DevContainer {
 /// Builds `config`'s image (or reuses it) and resolves everything else needed to run it.
 pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContainer> {
     let features = build::features(config, options.rebuild, options.messages)?;
-    let mut image = build::image(config, &features, options.image_name, options.rebuild, options.messages)?;
+    let mut image =
+        build::image(config, &features, options.image_name, options.rebuild, options.store, options.messages)?;
     let volume_owner =
         if config.volumes.is_empty() { None } else { build::owner(&mut image, options.messages) };
     let environment = image.merged.environment(&image.env);
@@ -163,29 +167,23 @@ impl DevContainer {
     /// A sandbox running it in a fresh container, starting in `cwd` when that's inside the
     /// workspace and in the workspace otherwise.
     pub(crate) fn sandbox(&self, cwd: &Path) -> Result<Sandbox> {
-        let mut sandbox = self.prepare_sandbox(cwd)?;
-        for (windows, container) in &self.ports {
-            sandbox = sandbox.forward_port(*windows, *container);
-        }
-        Ok(sandbox.setup(self.setup_script()?))
-    }
-
-    /// Like [`sandbox`](Self::sandbox), but without forwarded ports or lifecycle commands
-    /// (every run runs those in its own fresh container): started once after a build, so the
-    /// image is imported into the store the next run will use.
-    pub(crate) fn prepare_sandbox(&self, cwd: &Path) -> Result<Sandbox> {
         let cwd = PathBuf::from(paths::host_path(cwd)?);
         let start = if cwd.starts_with(&self.workspace) { cwd } else { self.workspace.clone() };
         let mut sandbox = Sandbox::new(&self.image)
-            .image_tar(&self.image_tar)
             .image_env(self.image_env.clone())
             .share(&self.workspace, Access::ReadWrite)
             .working_dir(start);
+        if let Some(tar) = &self.image_tar {
+            sandbox = sandbox.image_tar(tar);
+        }
         for (path, access) in &self.shares {
             sandbox = sandbox.share(path, *access);
         }
         for volume in &self.volumes {
             sandbox = sandbox.volume(&volume.name, &volume.target, volume.read_only, self.volume_owner);
+        }
+        for (windows, container) in &self.ports {
+            sandbox = sandbox.forward_port(*windows, *container);
         }
         if !self.config.starts_with(&self.workspace) {
             if let Some(dir) = self.config.parent() {
@@ -195,7 +193,7 @@ impl DevContainer {
         for (key, value) in &self.env {
             sandbox = sandbox.env(key, value);
         }
-        Ok(sandbox.env(CONFIG_ENV, paths::container_path(&self.config)?))
+        Ok(sandbox.env(CONFIG_ENV, paths::container_path(&self.config)?).setup(self.setup_script()?))
     }
 
     /// Shell code running the lifecycle commands: the create commands (stopping the run if

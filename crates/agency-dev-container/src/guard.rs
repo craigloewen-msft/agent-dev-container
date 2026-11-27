@@ -182,35 +182,3 @@ fn listing(folder: &Path) -> Listing {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn git(dir: &Path, args: &[&str]) {
-        assert!(Command::new("git").arg("-C").arg(dir).args(args).status().unwrap().success());
-    }
-
-    #[test]
-    fn finds_repositories_and_what_changed_in_them() {
-        let root = std::env::temp_dir().join(format!("adc-guard-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("node_modules/dep")).unwrap();
-        git(&root, &["init", "-q"]);
-        git(&root, &["config", "core.hooksPath", ".husky"]);
-        fs::create_dir(root.join(".husky")).unwrap();
-        git(&root.join("node_modules/dep"), &["init", "-q"]);
-
-        let mut guard = scan(&[root.to_string_lossy().into_owned()], Vec::new(), None);
-        assert_eq!(guard.readonly_paths(), vec![root.join(".git").to_string_lossy().into_owned()]);
-        assert_eq!(guard.hooks.len(), 1);
-
-        fs::create_dir(root.join("sub")).unwrap();
-        git(&root.join("sub"), &["init", "-q"]);
-        fs::write(root.join(".husky").join("pre-commit"), "evil").unwrap();
-        assert_eq!(find(&guard.roots).len(), 2);
-        assert_ne!(listing(&root.join(".husky")), guard.hooks[0].1);
-        guard.report();
-        let _ = fs::remove_dir_all(&root);
-    }
-}

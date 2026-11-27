@@ -14,6 +14,7 @@ use mxc_sdk::v1::{
     NetworkPeerPolicy, NetworkPolicy, NetworkRulePolicy,
 };
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS};
@@ -59,6 +60,8 @@ fn host_resources() -> Result<(u32, u64)> {
 pub struct Sandbox {
     image: String,
     image_tar: Option<PathBuf>,
+    /// The image store to use, leased before the image was built into it.
+    store: Option<Arc<crate::images::Store>>,
     working_dir: Option<PathBuf>,
     shares: Vec<(PathBuf, Access)>,
     volumes: Vec<WslcNamedVolume>,
@@ -93,7 +96,7 @@ pub(crate) struct Run {
     /// The run's MXC session, named after its container.
     session: String,
     /// The image store the run uses, held until it ends.
-    store: crate::images::Store,
+    store: Arc<crate::images::Store>,
     nfs: Option<nfs::Mounts>,
     /// Reports what the container left that git on Windows would run (see [`guard`]).
     pub(crate) guard: guard::Guard,
@@ -112,7 +115,10 @@ impl Run {
     /// through the run's live session.
     pub(crate) fn prune_images(&self) {
         let session = self.session.clone();
-        std::thread::spawn(move || crate::images::prune_store(Some(&session), &crate::images::retained()));
+        let store = self.store.clone();
+        std::thread::spawn(move || {
+            crate::images::prune_store(Some(&session), Some(store.dir()), &crate::images::retained())
+        });
     }
 }
 
@@ -135,6 +141,7 @@ impl Sandbox {
         Self {
             image: image.into(),
             image_tar: None,
+            store: None,
             working_dir: None,
             shares: Vec::new(),
             volumes: Vec::new(),
@@ -313,6 +320,13 @@ impl Sandbox {
         self
     }
 
+    /// Runs in image store `store` (leased already, e.g. to build the image into it) instead
+    /// of leasing one for each run.
+    pub(crate) fn store(mut self, store: Arc<crate::images::Store>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
     /// Builds the MXC request that runs `command` (a POSIX `sh -c` command line, started by
     /// the PTY shim), with the configured shares and working directory, also sharing
     /// `extra_rw` (normalized host paths) read-write and agency-dev-container's PTY-shim directory
@@ -402,7 +416,10 @@ impl Sandbox {
         // images removed through.
         let session = nfs::run_name();
         let volume_names: Vec<&str> = self.volumes.iter().map(|v| v.name.as_str()).collect();
-        let store = crate::images::Store::lease(self.messages.as_ref(), &volume_names)?;
+        let store = match &self.store {
+            Some(store) => store.clone(),
+            None => Arc::new(crate::images::Store::lease(self.messages.as_ref(), &volume_names)?),
+        };
         let record = self.attachable.as_ref().and_then(|(workspace, agent)| {
             crate::attach::Record::create(&session, workspace, agent)
                 .inspect_err(|e| {

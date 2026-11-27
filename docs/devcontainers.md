@@ -46,18 +46,20 @@ watch what it does or try a command in its environment.
    Declining, or running without a terminal, runs the version approved before; a
    definition that was never approved doesn't run. The agent's own template needs no
    approval.
-4. **Build:** the approved image (or Dockerfile) plus features with `wslc build`, saved as
-   a tar and cached by content hash in `%LOCALAPPDATA%\agency-dev-container\images\`.
+4. **Build:** the approved image (or Dockerfile) plus features with `wslc build`, tagged by
+   content hash. It's built straight into the MXC image store the run uses (see the notes
+   below), so it's ready to start. A new store has no disk yet, so there the image is built
+   in `wslc`'s store and saved as a tar in `%LOCALAPPDATA%\agency-dev-container\images\`
+   for MXC to import.
 5. **Run:** a fresh container starts, runs the create and start commands, then the agent,
    in cwd when it's inside the workspace, otherwise in the workspace.
    `AGENCY_DEV_CONTAINER_CONFIG` holds the definition's container path, and the agent is
    told it may edit it to get tools or folders. When the agent exits, the container is
    deleted. If the definition changed during the run, you're asked to approve it as
-   above: approved, its image is built and prepared for the next run: it starts once,
-   without forwarded ports or lifecycle commands (every run runs those itself), in the image
-   store the next run uses, so the image is imported there; then it's deleted and
-   agency-dev-container exits. If preparing fails you're warned, and the next run imports
-   it. Declined, the definition (and Dockerfile) is restored to the approved version.
+   above: approved, its image is built into the run's image store, which the next run
+   reuses, so the next run starts it at once. Nothing is started, since every run runs the
+   lifecycle commands in its own fresh container. Declined, the definition (and
+   Dockerfile) is restored to the approved version.
 
 ## Approval
 
@@ -149,13 +151,16 @@ need to be on Windows, such as `node_modules` in the workspace:
   itself during a run, but the update is gone afterwards; `--rebuild` picks up the latest.
 * Runs can run at once, also in the same folder. Each uses its own MXC store in
   `%LOCALAPPDATA%\agency-dev-container\store\`, since a store allows one live session, so
-  the first run alongside another imports its image into a new store (see
-  [Known limitations](architecture.md#known-limitations)).
+  the first run alongside another builds and imports its image into a new store (see
+  [Known limitations](architecture.md#known-limitations)). Each store lists the images
+  built into it in `store\slot-<n>\images.txt`. The first build into a store pulls the
+  definition's base image there once, by digest, so it matches `wslc`'s.
 * Images are `agency-dev-container:<hash>`, so each change to a definition builds a new one.
   Only each definition file's current image is kept: older ones are removed from
   `%LOCALAPPDATA%\agency-dev-container\images\`, the `wslc` build store and MXC's store.
   A definition not used for 30 days (or deleted) loses its image too. Images less than an
   hour old are never removed. Removing images doesn't shrink a store's disk, so a store is
-  deleted before a run once it passes 20 GB, and that run imports its image again.
+  deleted before a run once it passes 20 GB, and that run builds and imports its image
+  again.
   Features are cached in `%LOCALAPPDATA%\agency-dev-container\features\`.
 * `WSLC_SESSION` picks the wslc session builds run in.

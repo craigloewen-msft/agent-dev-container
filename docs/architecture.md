@@ -32,8 +32,8 @@ Everything is under `%LOCALAPPDATA%\agency-dev-container\`:
 | Folder | Contents |
 |---|---|
 | `pty-shim\` | The embedded shim, by hash |
-| `images\` | Built dev container images (tars), by content hash, and `index.json`: each definition file's current image |
-| `store\` | MXC's image stores (`slot-<n>\storage.vhdx`), where runs import images and run containers: each run leases the first one no other run holds (`slot-<n>.lock`) |
+| `images\` | Built dev container images by content hash (`<hash>.json`, plus a `<hash>.tar` when built outside a store), and `index.json`: each definition file's current image |
+| `store\` | MXC's image stores (`slot-<n>\storage.vhdx`), where images are built (listed in `slot-<n>\images.txt`) or imported, and runs run containers: each run leases the first one no other run holds (`slot-<n>.lock`) |
 | `runs\` | The runs whose containers are running (`<session>.json`, held by `<session>.lock`), for `--attach` |
 | `features\` | Downloaded Features |
 
@@ -43,7 +43,8 @@ Everything is under `%LOCALAPPDATA%\agency-dev-container\`:
   the end of input arrives as `^D`.
 * An MXC store allows **one live session at a time** (otherwise `0x80070020`, a sharing
   violation), so a run started while another is live gets its own store, `slot-1` and up.
-  That store starts empty, so the run imports its image first (and the disk takes about
+  That store starts empty (no disk to build into), so the run builds its image as a tar
+  and imports it first (and the disk takes about
   twice the image's size). Stores other than `slot-0` not used for 30 days are deleted.
 * Windows/x64 hosts only. Containers run x86-64 Linux images. From a WSL distro, the
   Windows exe runs through interop ([wsl.md](wsl.md)).

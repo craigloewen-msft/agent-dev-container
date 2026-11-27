@@ -3,9 +3,10 @@
 //!
 //! [`Agents::up`] finds the workspace of the current folder and its definition (creating
 //! one from the supported agent's template if there's none), asks the user to approve it
-//! when it changed (nothing in a definition is used before that) and builds it. Every run
-//! gets a fresh container, deleted when the run ends. The definition's previous images are
-//! removed ([`images`](crate::images)).
+//! when it changed (nothing in a definition is used before that) and builds it, into the
+//! image store the run uses, which the session holds until it ends. Every run gets a fresh
+//! container, deleted when the run ends. The definition's previous images are removed
+//! ([`images`](crate::images)).
 
 use crate::devcontainer::{self, Approvals, BuildOptions, Checked, Config, DevContainer, Messages, Source};
 use crate::paths::Access;
@@ -13,6 +14,7 @@ use crate::supported::Supported;
 use crate::{images, paths, Error, Result, Sandbox};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Opens dev containers for runs.
 #[derive(Debug, Clone)]
@@ -75,7 +77,7 @@ impl Agents {
             }
             Checked::Kept(approved) => approved,
         };
-        let dev_container = self.build(&used, &workspace, args.rebuild)?;
+        let (dev_container, store) = self.build(&used, &workspace, args.rebuild, None)?;
 
         Ok(Session {
             agents: self.clone(),
@@ -83,6 +85,7 @@ impl Agents {
             workspace,
             source: current,
             dev_container,
+            store,
         })
     }
 
@@ -109,8 +112,15 @@ impl Agents {
     }
 
     /// Builds the image of (approved) definition `used` of host folder `workspace`, pulling
-    /// its base image and features again if `rebuild`.
-    fn build(&self, used: &Source, workspace: &Path, rebuild: bool) -> Result<DevContainer> {
+    /// its base image and features again if `rebuild`, into image store `store`, else into
+    /// one leased for it ([`images::Store::lease`]), which is returned with it.
+    fn build(
+        &self,
+        used: &Source,
+        workspace: &Path,
+        rebuild: bool,
+        store: Option<Arc<images::Store>>,
+    ) -> Result<(DevContainer, Arc<images::Store>)> {
         let config = Config::from_source(used, workspace)?;
         for warning in config.warnings() {
             self.messages.warn(warning);
@@ -125,16 +135,24 @@ impl Agents {
                 data.display()
             ));
         }
+        let store = match store {
+            Some(store) => store,
+            None => {
+                let volumes: Vec<&str> = config.volumes.iter().map(|v| v.name.as_str()).collect();
+                Arc::new(images::Store::lease(Some(&self.messages), &volumes)?)
+            }
+        };
         let dev_container = devcontainer::build(
             &config,
             &BuildOptions {
                 image_name: images::IMAGE_NAME,
                 rebuild,
+                store: Some(&store),
                 messages: &self.messages,
             },
         )?;
         self.prune(&dev_container);
-        Ok(dev_container)
+        Ok((dev_container, store))
     }
 
     /// Records `dev_container`'s image as its definition's current one, and removes the
@@ -151,7 +169,7 @@ impl Agents {
             };
         images::prune_tars(&retained, &self.messages);
         let session = std::env::var("WSLC_SESSION").ok().filter(|s| !s.is_empty());
-        std::thread::spawn(move || images::prune_store(session.as_deref(), &retained));
+        std::thread::spawn(move || images::prune_store(session.as_deref(), None, &retained));
     }
 }
 
@@ -166,6 +184,8 @@ pub struct Session {
     /// that runs, if it wasn't approved).
     source: Source,
     dev_container: DevContainer,
+    /// The image store its image is in (or imported into), held for its runs and rebuilds.
+    store: Arc<images::Store>,
 }
 
 impl Session {
@@ -178,6 +198,7 @@ impl Session {
             .dev_container
             .sandbox(cwd)?
             .progress(self.agents.messages.clone(), start)
+            .store(self.store.clone())
             .attachable(&self.workspace, self.kind.name))
     }
 
@@ -193,49 +214,22 @@ impl Session {
     }
 
     /// Applies a definition changed during the session for the next run, asking to approve
-    /// it first like [`Agents::up`]: if approved, its image is built and the container
-    /// prepared for a run in `cwd` ([`Session::prepare`]); if declined, the approved version
-    /// is written back over the change.
-    pub fn apply_change(&self, cwd: &Path) -> Result<Change> {
+    /// it first like [`Agents::up`]: if approved, its image is built into the image store the
+    /// session used, so a next run there starts without importing it; if declined, the
+    /// approved version is written back over the change. Nothing is started.
+    pub fn apply_change(&self) -> Result<Change> {
         let current = Source::read(&self.source.config, &self.workspace)?;
         match self.agents.approve(self.kind, &current, &self.workspace)? {
             Checked::Unchanged => Ok(Change::Unchanged),
             Checked::Approved => {
-                let dev_container = self.agents.build(&current, &self.workspace, false)?;
-                Ok(Change::Built { prepared: self.prepare(&dev_container, cwd) })
+                self.agents.build(&current, &self.workspace, false, Some(self.store.clone()))?;
+                Ok(Change::Built)
             }
             Checked::Declined(approved) => {
                 approved.restore()?;
                 Ok(Change::Discarded)
             }
             Checked::Kept(_) => Ok(Change::NotReviewed),
-        }
-    }
-
-    /// Readies `dev_container` for the next run in `cwd`, so it starts as fast as it can:
-    /// starts it once (without lifecycle commands, which every run runs itself), in the image
-    /// store the next run will use, so MXC imports its image there, then deletes it. Says
-    /// whether that worked; a failure only warns, and the next run imports it.
-    fn prepare(&self, dev_container: &DevContainer, cwd: &Path) -> bool {
-        let messages = &self.agents.messages;
-        let since = std::time::Instant::now();
-        let start = format!("Preparing the dev container for the next run: starting it from {}", dev_container.image());
-        let result = dev_container
-            .prepare_sandbox(cwd)
-            .and_then(|sandbox| sandbox.progress(messages.clone(), start).run("true"));
-        match result {
-            Ok(0) => {
-                messages.success(&format!("Prepared the dev container in {}", devcontainer::elapsed(since)));
-                true
-            }
-            Ok(code) => {
-                messages.warn(&format!("preparing the dev container failed (exit code {code}); the next run imports it"));
-                false
-            }
-            Err(e) => {
-                messages.warn(&format!("could not prepare the dev container ({e}); the next run imports it"));
-                false
-            }
         }
     }
 }
@@ -245,9 +239,8 @@ impl Session {
 pub enum Change {
     /// Nothing that matters changed (e.g. only comments or formatting).
     Unchanged,
-    /// The change was approved and its image built for the next run; `prepared` if the
-    /// image was also imported into the next run's store ([`Session::prepare`]).
-    Built { prepared: bool },
+    /// The change was approved and its image built for the next run.
+    Built,
     /// The change was declined and the definition restored to the approved version.
     Discarded,
     /// There was no terminal to ask on; the change is reviewed on the next run.

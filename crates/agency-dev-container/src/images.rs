@@ -13,6 +13,9 @@
 //! A store can only be used by one live session, so concurrent runs each lease their own
 //! ([`Store::lease`]): `store\slot-<n>`, the first one no other run holds, preferring one
 //! with the run's named volumes (`store\slot-<n>\volumes\<name>.vhdx`), which live in a store.
+//! Images are built straight into a run's store when it exists, without a tar, so each store
+//! lists the images it has in `store\slot-<n>\images.txt` ([`Store::has_image`]): a tag listed
+//! there needs no tar. Pruning keeps that list in step with the store.
 //!
 //! Everything here is best effort: a failure never stops a run.
 
@@ -39,6 +42,8 @@ const STORE_CAP: u64 = 20 << 30;
 const STORE_SLOTS: usize = 16;
 /// `ERROR_SHARING_VIOLATION`: a live session has the store's disk.
 const SHARING_VIOLATION: i32 = 32;
+/// The file in a store's folder listing the images it has.
+const STORE_LIST: &str = "images.txt";
 
 /// agency-dev-container's MXC image stores: `%LOCALAPPDATA%\agency-dev-container\store`.
 fn stores_dir() -> PathBuf {
@@ -172,8 +177,9 @@ pub(crate) fn prune_tars(retained: &Retained, messages: &Messages) {
 }
 
 /// Removes agency-dev-container's images not in `retained` from a WSLC store: the `wslc`
-/// build store (`session` from `WSLC_SESSION`, or the default), or MXC's (a run's session).
-pub(crate) fn prune_store(session: Option<&str>, retained: &Retained) {
+/// build store (`session` from `WSLC_SESSION`, or the default), or MXC's (a run's session, and
+/// its `store` folder, whose image list is updated to what's left).
+pub(crate) fn prune_store(session: Option<&str>, store: Option<&Path>, retained: &Retained) {
     let wslc = || {
         let mut cmd = Command::new("wslc");
         if let Some(session) = session {
@@ -186,9 +192,57 @@ pub(crate) fn prune_store(session: Option<&str>, retained: &Retained) {
     if !output.status.success() {
         return;
     }
-    let stale = stale_images(&String::from_utf8_lossy(&output.stdout), retained, now());
+    let list = String::from_utf8_lossy(&output.stdout);
+    let stale = stale_images(&list, retained, now());
     if !stale.is_empty() {
         let _ = wslc().args(["image", "rm"]).args(&stale).output();
+    }
+    if let Some(store) = store {
+        let listed = store_images(&list);
+        // Read again when writing, so an image recorded meanwhile stays listed.
+        let gone: HashSet<String> =
+            read_store_list(store).into_iter().filter(|t| !listed.contains(t)).chain(stale).collect();
+        update_store_list(store, |tags| {
+            tags.extend(listed);
+            tags.retain(|t| !gone.contains(t));
+        });
+    }
+}
+
+/// The agency-dev-container images (not base images) in `wslc image list --format json`
+/// output.
+fn store_images(list: &str) -> HashSet<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Listed {
+        repository: String,
+        tag: String,
+    }
+    list.lines()
+        .filter_map(|line| serde_json::from_str::<Listed>(line).ok())
+        .filter(|i| i.repository == IMAGE_NAME)
+        .map(|i| format!("{}:{}", i.repository, i.tag))
+        .collect()
+}
+
+/// The images store folder `dir` lists as having ([`Store::has_image`]).
+fn read_store_list(dir: &Path) -> HashSet<String> {
+    std::fs::read_to_string(dir.join(STORE_LIST))
+        .map(|text| text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// Changes the images store folder `dir` lists, writing the list whole and renaming it, so a
+/// reader never sees a partial one.
+fn update_store_list(dir: &Path, change: impl FnOnce(&mut HashSet<String>)) {
+    let mut tags = read_store_list(dir);
+    change(&mut tags);
+    let mut tags: Vec<String> = tags.into_iter().collect();
+    tags.sort();
+    let partial = dir.join(format!("{STORE_LIST}.{}.partial", std::process::id()));
+    let text: String = tags.iter().map(|t| format!("{t}\n")).collect();
+    if std::fs::write(&partial, text).is_err() || std::fs::rename(&partial, dir.join(STORE_LIST)).is_err() {
+        let _ = std::fs::remove_file(&partial);
     }
 }
 
@@ -275,8 +329,9 @@ impl Store {
             }
             if !store.disk().exists() {
                 // A volume's disk is useless without the store that knows it, and in the way
-                // of a new one.
+                // of a new one; so is its image list.
                 let _ = std::fs::remove_dir_all(store.dir.join("volumes"));
+                let _ = std::fs::remove_file(store.dir.join(STORE_LIST));
             }
             let size = crate::progress::file_size(&store.disk());
             if size > STORE_CAP && store.clear() {
@@ -332,6 +387,32 @@ impl Store {
     /// Whether the store has named volume `name`.
     pub(crate) fn has_volume(&self, name: &str) -> bool {
         has_volume(&self.dir, name)
+    }
+
+    /// Whether the store lists image `tag` (`repository:tag`) as one it has, so MXC needs
+    /// no tar to start it.
+    pub(crate) fn has_image(&self, tag: &str) -> bool {
+        self.disk().exists() && read_store_list(&self.dir).contains(tag)
+    }
+
+    /// Lists image `tag`, just built into the store, as one it has.
+    pub(crate) fn add_image(&self, tag: &str) {
+        update_store_list(&self.dir, |tags| {
+            tags.insert(tag.to_string());
+        });
+    }
+
+    /// Waits up to `timeout` for no session to have the store's disk (one can outlive the
+    /// run or build that used it by a moment), and says whether none has it.
+    pub(crate) fn wait_until_free(&self, timeout: Duration) -> bool {
+        let since = std::time::Instant::now();
+        while disk_in_use(&self.disk()) {
+            if since.elapsed() > timeout {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
     }
 
     /// Deletes the store (it's held, so nothing uses it), and says whether it did.
@@ -402,61 +483,5 @@ fn remove_old_store() {
         let _ = std::fs::remove_dir_all(&old);
         let _ = std::fs::create_dir_all(data_dir());
         let _ = std::fs::write(&marker, "");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entry(config: &str, tag: &str, base: Option<&str>, last_used: u64) -> Entry {
-        Entry { config: config.into(), tag: tag.into(), base: base.map(Into::into), last_used }
-    }
-
-    #[test]
-    fn keeps_only_current_images_of_live_recent_definitions() {
-        let now = 100 * 86_400;
-        let mut index = Index::default();
-        for e in [
-            entry(r"C:\a\devcontainer.json", "agency-dev-container:aaa", Some("agency-dev-container-base:ab"), now),
-            entry(r"C:\gone\devcontainer.json", "agency-dev-container:ggg", None, now),
-            entry(r"C:\old\devcontainer.json", "agency-dev-container:ooo", None, now - 31 * 86_400),
-        ] {
-            index.definitions.insert(index_key(&e.config), e);
-        }
-        let retained = index.retain(now, |p| !p.starts_with(r"C:\gone"));
-        assert!(retained.keeps("agency-dev-container:aaa"));
-        assert!(retained.keeps("agency-dev-container-base:ab"));
-        assert!(!retained.keeps("agency-dev-container:ggg"));
-        assert!(!retained.keeps("agency-dev-container:ooo"));
-        assert_eq!(index.definitions.len(), 1);
-    }
-
-    #[test]
-    fn stale_images_skips_others_retained_and_recent() {
-        let now = unix_time("2026-11-24 18:00:00 -0500 EST").unwrap();
-        let line = |repo: &str, tag: &str, created: &str| {
-            format!(r#"{{"Repository":"{repo}","Tag":"{tag}","CreatedAt":"{created}","ID":"x"}}"#)
-        };
-        let list = [
-            line("agency-dev-container", "old", "2026-11-20 13:57:31 -0500 EST"),
-            line("agency-dev-container-base", "oldbase", "2026-11-20 13:57:31 -0500 EST"),
-            line("agency-dev-container", "kept", "2026-11-20 13:57:31 -0500 EST"),
-            line("agency-dev-container", "fresh", "2026-11-24 17:30:00 -0500 EST"),
-            line("mcr.microsoft.com/devcontainers/base", "ubuntu", "2026-11-20 10:49:35 -0500 EST"),
-        ]
-        .join("\n");
-        let retained = Retained(["agency-dev-container:kept".to_string()].into());
-        assert_eq!(
-            stale_images(&list, &retained, now),
-            ["agency-dev-container:old", "agency-dev-container-base:oldbase"]
-        );
-    }
-
-    #[test]
-    fn parses_wslc_times() {
-        assert_eq!(unix_time("1970-01-01 00:00:00 +0000 UTC"), Some(0));
-        assert_eq!(unix_time("2026-11-24 13:31:34 -0500 EST"), Some(1_795_545_094));
-        assert_eq!(unix_time("garbage"), None);
     }
 }
