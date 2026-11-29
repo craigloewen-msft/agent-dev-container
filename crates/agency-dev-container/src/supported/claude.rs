@@ -24,33 +24,33 @@ fn add_hint(hint: String, args: Vec<String>) -> Vec<String> {
     ["--append-system-prompt".to_string(), hint].into_iter().chain(args).collect()
 }
 
-/// What Claude Code writes as it runs in `.claude`. The rest (settings, `CLAUDE.md`,
-/// plugins, skills, commands, agents, hooks) is read-only in the container, since Claude Code
-/// on Windows runs or follows it.
+/// What Claude Code writes as it runs in `.claude` (folders end in `/`). The rest (settings,
+/// `CLAUDE.md`, plugins, skills, commands, agents, hooks) is read-only in the container, and
+/// nothing can be added, since Claude Code on Windows runs or follows it.
 const DATA: &[&str] = &[
     ".claude.json",
     ".credentials.json",
     ".last-cleanup",
     ".last-update-result.json",
-    "backups",
-    "cache",
-    "debug",
-    "downloads",
-    "file-history",
+    "backups/",
+    "cache/",
+    "debug/",
+    "downloads/",
+    "file-history/",
     "history.jsonl",
-    "ide",
-    "image-cache",
-    "logs",
-    "paste-cache",
-    "plans",
-    "projects",
-    "session-env",
-    "sessions",
-    "shell-snapshots",
+    "ide/",
+    "image-cache/",
+    "logs/",
+    "paste-cache/",
+    "plans/",
+    "projects/",
+    "session-env/",
+    "sessions/",
+    "shell-snapshots/",
     "stats-cache.json",
-    "statsig",
-    "telemetry",
-    "todos",
+    "statsig/",
+    "telemetry/",
+    "todos/",
 ];
 
 const SETTINGS_ADVICE: &str = "Claude Code on Windows reads its settings, hooks, plugins and instructions there, \

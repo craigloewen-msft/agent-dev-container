@@ -13,10 +13,15 @@
 //!
 //! Config checks report changes to shared config files that the agent on Windows would run,
 //! such as its MCP servers. Nothing is undone: the user is warned and decides.
+//!
+//! The checks are kept on disk while the run lasts ([`Pending`]), so a run that doesn't end
+//! cleanly (it crashed, was killed, or its console was closed) is checked when the next run
+//! starts.
 
-use crate::devcontainer::Messages;
+use crate::devcontainer::{data_dir, Messages};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -38,9 +43,12 @@ pub(crate) struct Guard {
     checks: Vec<Check>,
     messages: Option<Messages>,
     reported: bool,
+    /// What the run is checked against, on disk until it's reported.
+    pending: Option<Pending>,
 }
 
-/// Finds the repositories in the `readwrite` shares, before the run.
+/// Finds the repositories in the `readwrite` shares, before the run. First reports what
+/// earlier runs that didn't end cleanly left.
 pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Messages>) -> Guard {
     let roots: Vec<PathBuf> = readwrite.iter().map(PathBuf::from).collect();
     let repos = find(&roots);
@@ -53,7 +61,25 @@ pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Me
             (folder, listing)
         })
         .collect();
-    Guard { roots, repos, hooks, checks, messages, reported: false }
+    let mut guard = Guard { roots, repos, hooks, checks, messages, reported: false, pending: None };
+    let dir = data_dir().join("pending");
+    for state in unfinished(&dir) {
+        // A config check is compared with this run's, taken just now.
+        let checks = state.checks.iter().map(|(path, advice, before)| {
+            let changed = guard.checks.iter().find(|c| c.path == *path).map_or_else(Vec::new, |c| diff(before, &c.before));
+            (path.clone(), advice.clone(), changed)
+        });
+        let warnings = warnings(&state.roots, &state.repos, &state.hooks, checks);
+        guard.warn(warnings.into_iter().map(|w| format!("An earlier run didn't end cleanly, so it's checked now: {w}")));
+    }
+    let state = State {
+        roots: guard.roots.clone(),
+        repos: guard.repos.clone(),
+        hooks: guard.hooks.clone(),
+        checks: guard.checks.iter().map(|c| (c.path.clone(), c.advice.clone(), c.before.clone())).collect(),
+    };
+    guard.pending = Pending::create(&dir, &state).ok();
+    guard
 }
 
 impl Guard {
@@ -68,30 +94,13 @@ impl Guard {
         if std::mem::replace(&mut self.reported, true) {
             return;
         }
-        let mut warnings = Vec::new();
-        for dot_git in find(&self.roots).into_iter().filter(|p| !self.repos.contains(p)) {
-            warnings.push(format!(
-                "A git repository was created in the container at {}. Git on Windows (including VS Code) runs its \
-                 hooks and settings such as core.fsmonitor, so check its .git\\config and .git\\hooks before using it \
-                 there, or delete it.",
-                dot_git.display()
-            ));
-        }
-        for (folder, before) in &self.hooks {
-            if listing(folder) != *before {
-                warnings.push(format!(
-                    "The git hooks in {} changed during the session. Git on Windows runs them, so review them before \
-                     your next commit.",
-                    folder.display()
-                ));
-            }
-        }
-        for check in &self.checks {
-            let changed = check.changed();
-            if !changed.is_empty() {
-                warnings.push(format!("{} changed during the session ({}). {}", check.path, changed.join(", "), check.advice));
-            }
-        }
+        let checks = self.checks.iter().map(|c| (c.path.clone(), c.advice.clone(), c.changed()));
+        let warnings = warnings(&self.roots, &self.repos, &self.hooks, checks);
+        self.warn(warnings);
+        self.pending = None;
+    }
+
+    fn warn(&self, warnings: impl IntoIterator<Item = String>) {
         for warning in warnings {
             match &self.messages {
                 Some(messages) => messages.warn(&warning),
@@ -105,6 +114,99 @@ impl Drop for Guard {
     fn drop(&mut self) {
         self.report();
     }
+}
+
+/// What changed since `repos` and `hooks` were found in `roots`, and config checks'
+/// `(path, advice, changed parts)`.
+fn warnings(
+    roots: &[PathBuf],
+    repos: &[PathBuf],
+    hooks: &[(PathBuf, Listing)],
+    checks: impl Iterator<Item = (String, String, Vec<String>)>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for dot_git in find(roots).into_iter().filter(|p| !repos.contains(p)) {
+        warnings.push(format!(
+            "A git repository was created in the container at {}. Git on Windows (including VS Code) runs its \
+             hooks and settings such as core.fsmonitor, so check its .git\\config and .git\\hooks before using it \
+             there, or delete it.",
+            dot_git.display()
+        ));
+    }
+    for (folder, before) in hooks {
+        if listing(folder) != *before {
+            warnings.push(format!(
+                "The git hooks in {} changed during the session. Git on Windows runs them, so review them before \
+                 your next commit.",
+                folder.display()
+            ));
+        }
+    }
+    for (path, advice, changed) in checks {
+        if !changed.is_empty() {
+            warnings.push(format!("{path} changed during the session ({}). {advice}", changed.join(", ")));
+        }
+    }
+    warnings
+}
+
+/// What a run is checked against when it ends.
+#[derive(Serialize, Deserialize)]
+struct State {
+    roots: Vec<PathBuf>,
+    repos: Vec<PathBuf>,
+    hooks: Vec<(PathBuf, Listing)>,
+    /// Each config check's path, advice and snapshot.
+    checks: Vec<(String, String, Snapshot)>,
+}
+
+/// A run's [`State`] in `<id>.json` while the run lasts, with a lock held on `<id>.lock`, so
+/// one whose lock nobody holds is from a run that didn't end cleanly.
+struct Pending {
+    json: PathBuf,
+    lock_path: PathBuf,
+    _lock: File,
+}
+
+impl Pending {
+    fn create(dir: &Path, state: &State) -> std::io::Result<Pending> {
+        fs::create_dir_all(dir)?;
+        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let id = format!("{}-{nanos}", std::process::id());
+        let lock_path = dir.join(format!("{id}.lock"));
+        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
+        lock.lock()?;
+        let json = dir.join(format!("{id}.json"));
+        fs::write(&json, serde_json::to_vec(state)?)?;
+        Ok(Pending { json, lock_path, _lock: lock })
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        // The state first, while the lock is still held.
+        let _ = fs::remove_file(&self.json);
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+/// The states in `dir` of runs that didn't end cleanly, which are removed.
+fn unfinished(dir: &Path) -> Vec<State> {
+    let Ok(files) = fs::read_dir(dir) else { return Vec::new() };
+    let mut states = Vec::new();
+    for json in files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json")) {
+        let lock_path = json.with_extension("lock");
+        let lock = OpenOptions::new().write(true).open(&lock_path);
+        // Held: the run is still going (or another run is reporting it).
+        if let Ok(Err(_)) = lock.as_ref().map(File::try_lock) {
+            continue;
+        }
+        states.extend(fs::read(&json).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()));
+        let _ = fs::remove_file(&json);
+        drop(lock);
+        let _ = fs::remove_file(&lock_path);
+    }
+    states
 }
 
 /// A fingerprint per part of a config (a file, a setting), to tell what changed.
@@ -128,10 +230,14 @@ impl Check {
 
     /// The parts that changed since it was made.
     pub(crate) fn changed(&self) -> Vec<String> {
-        let now = (self.snapshot)();
-        let parts: BTreeSet<&String> = self.before.keys().chain(now.keys()).collect();
-        parts.into_iter().filter(|p| self.before.get(*p) != now.get(*p)).cloned().collect()
+        diff(&self.before, &(self.snapshot)())
     }
+}
+
+/// The parts that differ between `before` and `now`.
+fn diff(before: &Snapshot, now: &Snapshot) -> Vec<String> {
+    let parts: BTreeSet<&String> = before.keys().chain(now.keys()).collect();
+    parts.into_iter().filter(|p| before.get(*p) != now.get(*p)).cloned().collect()
 }
 
 /// Every `.git` in `roots`, breadth-first, skipping [`SKIPPED`] folders.

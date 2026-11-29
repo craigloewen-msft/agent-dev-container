@@ -25,16 +25,17 @@ Windows or in any container, and every run, every agent and Claude on Windows us
   copied, merged or locked. A change on either side is visible on the other right away.
 * Only what Claude writes as it runs is **writable**: `.claude.json`, credentials, history,
   sessions, projects, caches and similar (`DATA` in
-  [`claude.rs`](../../crates/agency-dev-container/src/supported/claude.rs)). Everything else
-  in `.claude` that exists, such as `settings.json`, `CLAUDE.md`, plugins and skills, is
-  **read-only**, because Claude on Windows runs or follows it (hooks, status line, MCP
-  servers, plugins). So in the container, `/config` changes, `claude plugin install` and
-  similar fail; make them on Windows.
+  [`claude.rs`](../../crates/agency-dev-container/src/supported/claude.rs)); missing ones
+  are created at start. Everything else in `.claude`, such as `settings.json`, `CLAUDE.md`,
+  plugins and skills, is **read-only**, and so is the folder itself, so the container can't
+  add new files there either. Claude on Windows runs or follows them (hooks, status line,
+  MCP servers, plugins). So in the container, `/config` changes, `claude plugin install`
+  and similar fail; make them on Windows.
 * When the run ends, you get a **warning** if the container changed something Claude on
-  Windows would run or follow: a new file or folder in `.claude` (e.g. `commands/`,
-  `CLAUDE.md`, `settings.json` when there was none), or the MCP server settings in
-  `.claude.json`. Nothing is undone. If you didn't make the change on Windows during the
-  run, review it.
+  Windows would run or follow: the MCP server settings in `.claude.json`, or a new git
+  repository in the workspace. Nothing is undone. If you didn't make the change on Windows
+  during the run, review it. If a run doesn't end cleanly (crash, killed, console closed),
+  the next run checks it and warns.
 * The links (`ln -sfn`) are made at every start. If the container already has a real file or folder there, it's left alone
   and a warning is printed.
 * **No config on Windows yet?** The folder and an empty `.claude.json` are created, so

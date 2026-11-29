@@ -70,10 +70,12 @@ impl HostConfig {
         self
     }
 
-    /// Shares only the folder's top-level entries named `names` read-write; the others are
-    /// read-only, so the container can't plant settings, hooks or plugins that the tool on
-    /// Windows would run. A new entry, or a change to one, is warned about with `advice` when
-    /// the run ends.
+    /// Shares only the folder's top-level entries named `names` read-write (a folder when the
+    /// name ends in `/`, else a file; created when missing). The folder itself is read-only,
+    /// so the container can't change or add settings, hooks or plugins that the tool on
+    /// Windows would run. (In a WSL distro, shared over NFS, only the other folders in it are
+    /// read-only.) A new entry, or a change to one, is warned about with `advice` when the
+    /// run ends.
     pub fn writable_only(mut self, names: &'static [&'static str], advice: &'static str) -> Self {
         self.writable = Some((names, advice));
         self
@@ -111,13 +113,7 @@ impl HostConfig {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
                 }
-                // create_new: never clobber a file another process created meanwhile.
-                match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                    Ok(mut file) => std::io::Write::write_all(&mut file, initial)
-                        .map_err(|e| Error::io(format!("writing {}", path.display()), e))?,
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(e) => return Err(Error::io(format!("creating {}", path.display()), e)),
-                }
+                create_file(&path, initial)?;
             }
             Some(_) if path.is_dir() => {
                 return Err(Error::Config(format!("config file {} is a folder", path.display())));
@@ -128,17 +124,25 @@ impl HostConfig {
         let container = paths::container_path(&host)?;
         let links = self.links.iter().map(|rel| Ok((relative(rel)?, container.clone()))).collect::<Result<_>>()?;
         let env = self.env.iter().map(|var| (var.clone(), container.clone())).collect();
+        let mut access = Access::ReadWrite;
+        let mut readwrite = Vec::new();
         let mut readonly = Vec::new();
         let mut checks = Vec::new();
         if let Some((names, advice)) = self.writable {
-            // Distro folders are shared over NFS, which only shares folders.
-            let folders_only = paths::wsl_path(&host).is_some();
-            readonly.extend(
-                protected(&path, names)
-                    .into_iter()
-                    .filter(|p| !folders_only || p.is_dir())
-                    .map(|p| p.to_string_lossy().into_owned()),
-            );
+            if paths::wsl_path(&host).is_some() {
+                // Distro folders are shared over NFS, which only shares folders, so the folder
+                // stays writable with the other folders in it read-only.
+                readonly.extend(
+                    protected(&path, names).into_iter().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()),
+                );
+            } else {
+                // The folder is read-only, so nothing can be added to it, and only its data is
+                // shared read-write (created first, as a mount needs something to mount).
+                access = Access::ReadOnly;
+                for &entry in names {
+                    readwrite.push(data_entry(&path, entry)?);
+                }
+            }
             let dir = path.clone();
             checks.push(Check::new(host.clone(), advice, move || {
                 protected(&dir, names).iter().map(|p| (name(p), stamp(p))).collect()
@@ -148,7 +152,7 @@ impl HostConfig {
             let file = if rel.is_empty() { path.clone() } else { path.join(rel) };
             checks.push(Check::new(file.to_string_lossy().into_owned(), advice, move || parts(&file)));
         }
-        Ok(Prepared { host, access: Access::ReadWrite, env, links, readonly, checks })
+        Ok(Prepared { host, access, env, links, readwrite, readonly, checks })
     }
 }
 
@@ -158,9 +162,37 @@ pub(crate) struct Prepared {
     pub env: Vec<(String, String)>,
     /// `($HOME-relative link, container path it points to)`.
     pub links: Vec<(String, String)>,
+    /// Host paths in it to share read-write.
+    pub readwrite: Vec<String>,
     /// Host paths in it to share read-only.
     pub readonly: Vec<String>,
     pub checks: Vec<Check>,
+}
+
+/// Creates file `path` with `initial` unless something is there (never clobbering a file
+/// another process created meanwhile).
+fn create_file(path: &Path, initial: &[u8]) -> Result<()> {
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => {
+            std::io::Write::write_all(&mut file, initial).map_err(|e| Error::io(format!("writing {}", path.display()), e))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(Error::io(format!("creating {}", path.display()), e)),
+    }
+}
+
+/// Data entry `entry` of folder `dir` (a folder when it ends in `/`, else a file), created
+/// when missing (a JSON file as `{}`), as a normalized host path.
+fn data_entry(dir: &Path, entry: &str) -> Result<String> {
+    let path = dir.join(entry.trim_end_matches('/'));
+    if !path.exists() {
+        if entry.ends_with('/') {
+            std::fs::create_dir_all(&path).map_err(|e| Error::io(format!("creating {}", path.display()), e))?;
+        } else {
+            create_file(&path, if entry.ends_with(".json") { b"{}" } else { b"" })?;
+        }
+    }
+    paths::host_path(&path)
 }
 
 /// The top-level entries of folder `dir` not named in `writable`.
@@ -169,7 +201,7 @@ fn protected(dir: &Path, writable: &[&str]) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| !writable.iter().any(|w| w.eq_ignore_ascii_case(&name(p))))
+        .filter(|p| !writable.iter().any(|w| w.trim_end_matches('/').eq_ignore_ascii_case(&name(p))))
         .collect();
     found.sort();
     found

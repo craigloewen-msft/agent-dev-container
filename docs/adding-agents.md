@@ -46,9 +46,12 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
   processes on Windows do.
 * Config can make the agent on Windows run programs (hooks, MCP servers, plugins), so don't
   share it all writable. `.writable_only(names, advice)` keeps only the named top-level
-  entries of a folder writable; the rest is read-only, and new entries are warned about
-  when the run ends. `.watch(rel, parts, advice)` warns when the run ends if `parts` of a
-  file that must stay writable changed (Claude's MCP servers in `.claude.json`).
+  entries of a folder writable (end a folder's name with `/`; missing ones are created);
+  the folder itself and the rest are read-only. In a WSL distro, where only folders can be
+  shared, the folder stays writable and new entries are warned about when the run ends.
+  `.watch(rel, parts, advice)` warns when the run ends if `parts` of a file that must stay
+  writable changed (Claude's MCP servers in `.claude.json`). If a run doesn't end cleanly,
+  these checks run at the next start.
 * A missing path is created first: a folder, or a file with the given content.
 * The links (`ln -sfn`) are made at the start of every run. Writes through a symlinked
   single file work: the agent saving `~/.copilot.json` updates the Windows file.

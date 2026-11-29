@@ -223,27 +223,37 @@ impl Sandbox {
         if let Some(fs) = &request.filesystem {
             let shim = paths::host_path(&shim::dir()).unwrap_or_default();
             let nfs = run.nfs.as_ref().map_or(&[][..], nfs::Mounts::mounts);
-            // Read-only paths in a read-write share are listed with it, relative to it.
-            let mut except: Vec<Vec<String>> = vec![Vec::new(); fs.readwrite_paths.len()];
-            let mut readonly = Vec::new();
-            for p in fs.readonly_paths.iter().filter(|p| **p != shim) {
-                let outer = fs.readwrite_paths.iter().enumerate().find_map(|(i, rw)| {
-                    Path::new(p).strip_prefix(rw).ok().map(|rel| (i, rel.display().to_string()))
-                });
-                match outer {
-                    Some((i, rel)) => except[i].push(rel),
-                    None => readonly.push(format!("{p} (read-only)")),
+            // A path in a share of the other access is listed with it, relative to it.
+            let rw: Vec<&str> = fs.readwrite_paths.iter().map(String::as_str).collect();
+            let ro: Vec<&str> = fs.readonly_paths.iter().map(String::as_str).filter(|p| *p != shim).collect();
+            let outer = |p: &str, shares: &[&str]| {
+                shares.iter().enumerate().find_map(|(i, s)| Path::new(p).strip_prefix(s).ok().map(|rel| (i, rel.display().to_string())))
+            };
+            let mut except: Vec<Vec<String>> = vec![Vec::new(); rw.len() + ro.len()];
+            let mut nested = vec![false; rw.len() + ro.len()];
+            for (i, p) in ro.iter().enumerate() {
+                if let Some((j, rel)) = outer(p, &rw) {
+                    except[j].push(rel);
+                    nested[rw.len() + i] = true;
                 }
             }
-            let shares: Vec<String> = fs
-                .readwrite_paths
+            for (i, p) in rw.iter().enumerate() {
+                if let Some((j, rel)) = outer(p, &ro) {
+                    except[rw.len() + j].push(rel);
+                    nested[i] = true;
+                }
+            }
+            let shares: Vec<String> = rw
                 .iter()
-                .zip(&except)
-                .map(|(p, except)| match except.is_empty() {
-                    true => format!("{p} (read-write)"),
-                    false => format!("{p} (read-write, but {} read-only)", except.join(", ")),
+                .map(|p| (p, "read-write", "read-only"))
+                .chain(ro.iter().map(|p| (p, "read-only", "read-write")))
+                .zip(except)
+                .zip(nested)
+                .filter(|(_, nested)| !nested)
+                .map(|(((p, access, other), except), _)| match except.is_empty() {
+                    true => format!("{p} ({access})"),
+                    false => format!("{p} ({access}, but {} {other})", except.join(", ")),
                 })
-                .chain(readonly)
                 .chain(nfs.iter().map(|m| {
                     format!("{} (WSL, {})", m.container_path, if m.read_only { "read-only" } else { "read-write" })
                 }))
@@ -422,6 +432,9 @@ impl Sandbox {
         for config in &self.configs {
             let prepared = config.prepare()?;
             mounts.add(prepared.host, prepared.access);
+            for path in prepared.readwrite {
+                mounts.add(path, Access::ReadWrite);
+            }
             for path in prepared.readonly {
                 mounts.add(path, Access::ReadOnly);
             }
