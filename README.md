@@ -30,27 +30,16 @@ bash install.sh
   Run `wslc _check` to test the actual connection instead of relying on the configured
   mode name. After changing `%USERPROFILE%\.wslconfig`, run `wsl --shutdown`.
 - bash 4+
-- **`unfsd`** — the [UNFS3](https://github.com/unfs3/unfs3) userspace NFSv3 server. This is the
-  only extra dependency. The installer gets it from the distro package where available, or
-  builds the official release automatically on Debian/Ubuntu:
+- **`wslc-remote-unfsd`**: the [UNFS3](https://github.com/unfs3/unfs3) userspace NFSv3 server,
+  built from its official release with wslc-remote's patches. This is the only extra
+  dependency. The installer builds it (about a minute) into the install directory and
+  installs the build dependencies with apt-get, dnf, zypper or pacman.
 
-  | Distro | |
-  |---|---|
-  | Debian / Ubuntu | package when available; automatic source-build fallback |
-  | openSUSE | `sudo zypper install unfs3` |
-  | Arch | AUR only: `yay -S unfs3` |
-  | Fedora / others | no package — build from source (below) |
-
-  Building from source takes about a minute:
-
-  ```sh
-  git clone https://github.com/unfs3/unfs3
-  cd unfs3
-  ./bootstrap && ./configure && make && sudo make install
-  ```
-
-  Already have a binary? `export WSLC_REMOTE_UNFSD=/path/to/unfsd`.
-
+  Distro packages of unfs3 and plain source builds aren't used. When a Linux 6.12+ NFS
+  client opens an existing file with `O_CREAT` (`>>`, lock files, SQLite) and hasn't looked
+  the name up yet, it sends an `UNCHECKED` CREATE. Stock UNFS3 answers that by truncating
+  the file. The installer patches UNFS3 to truncate only when the client asks for size 0,
+  as RFC 1813 says. `wslc _check` tests for this.
 ## Usage
 
 Anything you'd run with `wslc`:
@@ -87,7 +76,7 @@ wslc _unserve ~/proj        # stop serving
 ```
 
 Mount the export in a `wslc` session with `mount -i -t nfs -o
-vers=3,addr=127.0.0.1,port=PORT,mountport=PORT,mountvers=3,mountproto=tcp,proto=tcp,nolock,soft
+vers=3,addr=127.0.0.1,port=PORT,mountport=PORT,mountvers=3,mountproto=tcp,proto=tcp,nolock,hard
 :EXPORT TARGET`. A server is shared by `_serve` and `run -v` of the same directory, and it keeps
 running until neither needs it: `_unserve` leaves it up while a `wslc` volume still uses it, and
 `wslc volume remove` leaves it up while it's still `_serve`d.
@@ -110,7 +99,7 @@ volume.
 | Variable | Default | |
 |---|---|---|
 | `WSLC` | `wslc.exe` on PATH, else `/mnt/c/Program Files/WSL/wslc.exe` | path to the real wslc CLI |
-| `WSLC_REMOTE_UNFSD` | `unfsd` | path to the unfsd binary |
+| `WSLC_REMOTE_UNFSD` | `wslc-remote-unfsd` next to `wslc`, else on PATH | path to a patched unfsd binary (see Requirements) |
 | `WSLC_REMOTE_BASE_PORT` | `12049` | first port in the range used for NFS servers |
 | `WSLC_REMOTE_STATE` | `~/.local/state/wslc-remote` | share state, logs, exports |
 
@@ -120,11 +109,9 @@ The installer also takes `--dir DIR`, `--ref REF` and `--skip-deps`.
 
 ```sh
 wslc volume prune           # tear down any remaining NFS shares first
-rm -f ~/.local/bin/wslc ~/.local/bin/container ~/.local/bin/unfsd
+rm -f ~/.local/bin/wslc ~/.local/bin/container ~/.local/bin/wslc-remote-unfsd
 rm -rf ~/.local/state/wslc-remote
 ```
-
-`unfsd` was installed separately — remove it with your package manager if you don't want it.
 
 ## Support
 

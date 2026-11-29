@@ -35,15 +35,33 @@
 set -euo pipefail
 
 # wslc-remote serves each host bind over NFS using a single userspace NFSv3
-# server: UNFS3's `unfsd` (https://github.com/unfs3/unfs3). That binary is the
-# only extra dependency — nothing ships in this repo. Install it from that repo
-# and put it on PATH (or point WSLC_REMOTE_UNFSD=/path at an existing binary).
+# server: UNFS3's `unfsd` (https://github.com/unfs3/unfs3), which install.sh
+# builds with wslc-remote's patches as `wslc-remote-unfsd` next to this script.
+# That binary is the only extra dependency. A stock unfsd (distro package or
+# plain build) is never picked up: it empties existing files that Linux 6.12+
+# clients open with O_CREAT (`>>`, lock files, ...). WSLC_REMOTE_UNFSD=/path
+# overrides the choice, and `wslc _check` tests whichever binary is used.
 #
 # unfsd is launched with -s (single-user: all I/O as the invoking user, so a
 # container's volume-init chown/chmod SETATTR succeeds), -p (never register with
 # rpcbind/portmap — that can wedge across WSL localhost forwarding), -t (TCP
 # only) and the same port for NFS and MOUNT. See start_nfsd() below.
-UNFSD_BIN="${WSLC_REMOTE_UNFSD:-unfsd}"
+UNFSD_NAME="wslc-remote-unfsd"
+if [[ -n "${WSLC_REMOTE_UNFSD:-}" ]]; then
+  UNFSD_BIN="$WSLC_REMOTE_UNFSD"
+else
+  UNFSD_BIN="$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/$UNFSD_NAME"
+  [[ -x "$UNFSD_BIN" ]] || UNFSD_BIN="$UNFSD_NAME"
+fi
+unfsd_missing() {
+  if [[ -n "${WSLC_REMOTE_UNFSD:-}" ]]; then
+    echo "userspace NFS server '$UNFSD_BIN' (WSLC_REMOTE_UNFSD) not found."
+  else
+    echo "userspace NFS server '$UNFSD_NAME' not found (next to wslc or on PATH)."
+  fi
+  echo "  Re-run wslc-remote's install.sh to build it. A distro or stock unfsd won't do:"
+  echo "  it empties existing files the container opens to append or create."
+}
 STATE_DIR="${WSLC_REMOTE_STATE:-$HOME/.local/state/wslc-remote}"
 SHARES_DIR="$STATE_DIR/shares"
 BASE_PORT="${WSLC_REMOTE_BASE_PORT:-12049}"
@@ -72,8 +90,11 @@ fi
 
 # NFS options for the runtime VM's `mount(2)`. `mount -i` bypasses /sbin/mount.nfs
 # (which can hang on a portmapper probe over forwarded loopback) and issues the
-# syscall directly.
-nfs_opts() { echo "vers=3,addr=$LOOPBACK,port=$1,mountport=$1,mountvers=3,mountproto=tcp,proto=tcp,nolock,soft,timeo=600,retrans=3"; }
+# syscall directly. `hard`, not `soft`: when the loopback connection stalls, `soft`
+# fails I/O after its retries, which let a parallel build truncate source files in
+# the distro; `hard` waits for the server instead (a stuck process can still be
+# killed, and `umount -f` still aborts it).
+nfs_opts() { echo "vers=3,addr=$LOOPBACK,port=$1,mountport=$1,mountvers=3,mountproto=tcp,proto=tcp,nolock,hard,timeo=600,retrans=3"; }
 
 # reach_snippet <port> : shell code for the runtime VM that waits (up to ~10s) until
 # it can connect to $LOOPBACK:<port>. WSL's localhost forwarding only picks up a
@@ -111,9 +132,7 @@ ensure_state() { mkdir -p "$SHARES_DIR"; }
 # ensure_server : verify the userspace NFS server is available before sharing.
 ensure_server() {
   if ! command -v "$UNFSD_BIN" >/dev/null 2>&1; then
-    die "userspace NFS server '$UNFSD_BIN' not found on PATH.
-  Install UNFS3's unfsd (https://github.com/unfs3/unfs3) and put it on PATH,
-  or point WSLC_REMOTE_UNFSD at an existing unfsd binary."
+    die "$(unfsd_missing)"
   fi
   log "NFS server: $(command -v "$UNFSD_BIN")"
 }
@@ -161,6 +180,13 @@ load_state() {
 }
 
 server_healthy() { kill -0 "${1:-0}" 2>/dev/null && [[ -n "${2:-}" ]] && port_is_up "$2"; }
+# server_current <pid> : the server runs the unfsd binary wslc uses now, not one
+# an older wslc-remote started (possibly a stock unfsd, which empties files).
+server_current() {
+  local want
+  want="$(command -v "$UNFSD_BIN" 2>/dev/null)" || return 1
+  [[ "$(readlink -f "/proc/$1/exe" 2>/dev/null)" == "$(readlink -f "$want")" ]]
+}
 
 # stop_server <key> : stop a share's unfsd and forget the share.
 stop_server() {
@@ -217,11 +243,14 @@ serve() {
   key="${3:-$(vol_name_for "$dir" "$ro")}"
   SERVE_DIR="$dir"; SERVE_KEY="$key"; SERVE_RO="$ro"; SERVE_FRESH=0
 
-  # Idempotent: reuse a healthy existing server.
+  # Idempotent: reuse a healthy existing server running the current unfsd.
   if load_state "$key"; then
     if server_healthy "$PID" "$PORT"; then
-      SERVE_PORT="$PORT"; SERVE_PID="$PID"
-      return 0
+      if server_current "$PID"; then
+        SERVE_PORT="$PORT"; SERVE_PID="$PID"
+        return 0
+      fi
+      log "restarting the NFS server for $dir: it runs an outdated unfsd"
     fi
     [[ -n "${PID:-}" ]] && kill "$PID" 2>/dev/null || true
   fi
@@ -565,9 +594,10 @@ reconcile_shares() {
 }
 
 # ---------------------------------------------------------------------------
-# check_deps : verify the one extra dependency (unfsd) plus the wslc pieces
-# wslc-remote relies on, ending with a real loopback reachability probe between
-# the runtime VM and this distro. No installs and no networking-mode assumptions.
+# check_deps : verify the one extra dependency (the patched unfsd) plus the wslc
+# pieces wslc-remote relies on, ending with a real loopback probe between the
+# runtime VM and this distro: reach it, then mount it and append to a file. No
+# installs and no networking-mode assumptions.
 check_deps() {
   local ok=1
   _pass(){ printf '  \033[32mOK  \033[0m %s\n' "$1"; }
@@ -578,7 +608,7 @@ check_deps() {
   if command -v "$UNFSD_BIN" >/dev/null 2>&1; then
     _pass "userspace NFS server: $(command -v "$UNFSD_BIN")"
   else
-    _fail "unfsd (UNFS3) not on PATH — install from https://github.com/unfs3/unfs3 or set WSLC_REMOTE_UNFSD"
+    _fail "$(unfsd_missing)"
   fi
 
   if "$WSLC" version >/dev/null 2>&1; then _pass "wslc CLI: $WSLC"; else _fail "wslc CLI not found (set \$WSLC or install WSL container support)"; fi
@@ -596,7 +626,8 @@ check_deps() {
     probe_dir="$(mktemp -d)"
     probe_exports="$STATE_DIR/_check.exports"
     probe_port="$(alloc_port)"
-    printf '%s %s(ro,insecure)\n' "$probe_dir" "$LOOPBACK" >"$probe_exports"
+    printf 'one\n' >"$probe_dir/probe"
+    printf '%s %s(rw,insecure)\n' "$probe_dir" "$LOOPBACK" >"$probe_exports"
     "$UNFSD_BIN" -s -p -t -d -l "$LOOPBACK" -n "$probe_port" -m "$probe_port" -e "$probe_exports" \
         >"$STATE_DIR/_check.log" 2>&1 &
     probe_pid=$!
@@ -604,10 +635,24 @@ check_deps() {
     for (( i=0; i<30; i++ )); do port_is_up "$probe_port" && break; sleep 0.1; done
     if ! port_is_up "$probe_port"; then
       _fail "could not start a local NFS server on $LOOPBACK:$probe_port (see $STATE_DIR/_check.log)"
-    elif session_run sh -c "$(reach_snippet "$probe_port")" >/dev/null 2>&1; then
-      _pass "runtime VM can reach this distro on $LOOPBACK"
-    else
+    elif ! session_run sh -c "$(reach_snippet "$probe_port")" >/dev/null 2>&1; then
       _fail "runtime VM cannot reach this distro on $LOOPBACK — check WSL localhost forwarding, then run 'wsl --shutdown'"
+    else
+      _pass "runtime VM can reach this distro on $LOOPBACK"
+      # On a fresh mount the client hasn't looked `probe` up, so Linux 6.12+
+      # turns `>>` into an UNCHECKED CREATE, which a stock unfsd answers by
+      # truncating the file.
+      if ! session_run sh -c "T=\$(mktemp -d) || exit 1
+        mount -i -t nfs -o $(nfs_opts "$probe_port") :$probe_dir \"\$T\" || { rmdir \"\$T\"; exit 1; }
+        echo two >>\"\$T/probe\"; rc=\$?
+        umount -f \"\$T\" 2>/dev/null || umount -l \"\$T\"; rmdir \"\$T\"
+        exit \$rc" >/dev/null 2>&1; then
+        _fail "runtime VM could not mount and write a test share (see $STATE_DIR/_check.log)"
+      elif [[ "$(cat "$probe_dir/probe" 2>/dev/null)" == $'one\ntwo' ]]; then
+        _pass "NFS server keeps existing files that are opened to append"
+      else
+        _fail "NFS server '$UNFSD_BIN' emptied an existing file opened to append — it lacks wslc-remote's patch; re-run install.sh${WSLC_REMOTE_UNFSD:+ (or unset WSLC_REMOTE_UNFSD)}"
+      fi
     fi
     kill "$probe_pid" 2>/dev/null || true
     rm -rf "$probe_dir"; rm -f "$probe_exports" "$STATE_DIR/_check.log"
@@ -644,13 +689,14 @@ intercepted — they pass straight through to 'wslc'):
   _served [--json]           List the directories being served
   _help                      Show this help (also shown when run with no arguments)
 
-Dependency: a userspace NFSv3 server 'unfsd' (UNFS3) on PATH. Everything else
-(wslc, WSL localhost forwarding, runtime NFS client) is part of a working setup.
-Install unfsd from https://github.com/unfs3/unfs3, or point WSLC_REMOTE_UNFSD at
-an existing binary. Run 'wslc _check' to verify everything is in place.
+Dependency: '$UNFSD_NAME', UNFS3's userspace NFSv3 server built with
+wslc-remote's patches by install.sh. Everything else (wslc, WSL localhost
+forwarding, runtime NFS client) is part of a working setup. A stock unfsd isn't
+used: it empties files the container opens to append. Run 'wslc _check' to
+verify everything is in place.
 
 Env: WSLC_REMOTE_BASE_PORT (default $BASE_PORT), WSLC_REMOTE_STATE (default $STATE_DIR),
-     WSLC_REMOTE_UNFSD (unfsd path), WSLC (path to the real wslc.exe)
+     WSLC_REMOTE_UNFSD (patched unfsd path), WSLC (path to the real wslc.exe)
 
 Examples:
   wslc _check                    # verify dependencies are installed
