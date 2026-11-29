@@ -28,13 +28,14 @@ The installer:
   `PATH`, else in `%USERPROFILE%\.cargo\bin`;
 * installs [WSLc-remote](https://github.com/craigloewen-msft/WSLc-remote) (`wslc`), from this
   repo's [`third_party/wslc-remote`](../third_party/wslc-remote) at the same ref, and the
-  `unfsd` NFS server it needs (from the distro's packages, or built from source);
+  NFS server it needs, `wslc-remote-unfsd` (UNFS3 built from source with WSLc-remote's
+  patches; stock `unfsd` builds empty files that are opened to append);
 * installs the `agency-dev-container` launcher in `~/.local/bin` and records the `.exe`'s
   location in `~/.config/agency-dev-container/wsl.conf`;
 * runs `wslc _check`, which checks that containers can reach the distro.
 
 Options: `--ref REF` (git ref to install from, default `main`), `--dir DIR` (default
-`~/.local/bin`), `--skip-deps` (don't install `unfsd`).
+`~/.local/bin`), `--skip-deps` (don't build `wslc-remote-unfsd`).
 
 Requirements: WSL ≥ 3.0.5, interop enabled in the distro, and WSL's localhost forwarding
 (on by default with NAT networking, or `networkingMode=mirrored`).
@@ -93,6 +94,10 @@ is a folder in the same distro, and the target must be the same path:
 * NFS mounts are made after the container starts (the command waits up to 90s for them).
   If a mount fails, the run fails. They rely on MXC naming a run's WSLC session after its
   container, which isn't part of MXC's API.
+* NFS mounts are `hard`: if the connection to a folder's server stalls (or its server is
+  stopped during a run), programs using the folder wait for it rather than get I/O errors,
+  which could leave files truncated. If a run hangs this way, end it (close the window, or
+  kill the agent's process); its container and mounts go with it.
 * A distro's root (`/`) can't be shared. Folders in another distro (`\\wsl.localhost\Other\...`)
   work only if WSLc-remote is installed there too, at `~/.local/bin/wslc`, for a user with
   your name.

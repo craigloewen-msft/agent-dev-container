@@ -5,7 +5,7 @@
 #   bash scripts/install-wsl.sh            # from a clone
 #
 # agency-dev-container.exe stays a Windows program; this installs, in this distro:
-#   - WSLc-remote (`wslc`, plus the `unfsd` NFS server it needs) from this repo's
+#   - WSLc-remote (`wslc`, plus the patched `wslc-remote-unfsd` NFS server it needs) from this repo's
 #     third_party/wslc-remote, at the same ref, to share this distro's folders with containers;
 #   - the `agency-dev-container` launcher, which runs agency-dev-container.exe through interop.
 # Then it checks that containers can reach this distro (`wslc _check`).
@@ -13,7 +13,7 @@
 # Options (or environment variables):
 #   --ref REF      git ref to install from     (AGENCY_DEV_CONTAINER_REF, default main)
 #   --dir DIR      install directory           (AGENCY_DEV_CONTAINER_INSTALL_DIR, default ~/.local/bin)
-#   --skip-deps    don't install unfsd         (AGENCY_DEV_CONTAINER_SKIP_DEPS=1)
+#   --skip-deps    don't build unfsd           (AGENCY_DEV_CONTAINER_SKIP_DEPS=1)
 #
 # agency-dev-container.exe is found at $AGENCY_DEV_CONTAINER_EXE, else on the Windows PATH,
 # else in %USERPROFILE%\.cargo\bin.

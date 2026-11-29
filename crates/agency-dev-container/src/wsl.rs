@@ -27,8 +27,8 @@ pub(crate) const WSLC_ENV: &str = "AGENCY_DEV_CONTAINER_WSLC";
 pub(crate) const USER_ENV: &str = "AGENCY_DEV_CONTAINER_WSL_USER";
 
 /// Runs `wslc` (WSLc-remote) with the given arguments: `$1` is its path (empty for the
-/// default), the rest go to it. Its folder and `~/.local/bin` (where `unfsd` is installed)
-/// are put on `PATH`.
+/// default), the rest go to it. Its folder and `~/.local/bin` (where `wslc-remote-unfsd` is
+/// installed) are put on `PATH`.
 const RUN_WSLC: &str = r#"w=${1:-$HOME/.local/bin/wslc}; shift
 if [ ! -x "$w" ]; then
   echo "WSLc-remote is not installed in this distro ($w is missing). Install it with agency-dev-container's WSL installer (scripts/install-wsl.sh)." >&2

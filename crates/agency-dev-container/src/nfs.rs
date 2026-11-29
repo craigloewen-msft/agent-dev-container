@@ -29,7 +29,7 @@ const WAIT_TENTHS: u32 = 900;
 /// its own command line doesn't have it.
 const TOKEN_PREFIX: &str = "adcnfs";
 
-/// An NFSv3 export to mount in the container, with the options `vers=3,proto=tcp,nolock,soft`
+/// An NFSv3 export to mount in the container, with the options `vers=3,proto=tcp,nolock,hard`
 /// and the server's port for both NFS and MOUNT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NfsMount {
@@ -251,10 +251,14 @@ fn is_under(path: &str, dir: &str) -> bool {
     path.strip_prefix(dir).is_some_and(|rest| dir == "/" && !rest.is_empty() || rest.starts_with('/'))
 }
 
+/// The mount options for `mount`. `hard`, not `soft`: when the connection to the server
+/// stalls, `soft` fails I/O after its retries, which let programs truncate and rewrite files
+/// in the user's distro (a parallel build lost source files that way); `hard` waits for the
+/// server instead, and a stuck process can still be killed.
 fn options(mount: &NfsMount) -> String {
     let port = mount.port;
     format!(
-        "{}vers=3,addr={},port={port},mountport={port},mountvers=3,mountproto=tcp,proto=tcp,nolock,soft,timeo=600,retrans=3",
+        "{}vers=3,addr={},port={port},mountport={port},mountvers=3,mountproto=tcp,proto=tcp,nolock,hard,timeo=600,retrans=3",
         if mount.read_only { "ro," } else { "" },
         mount.address,
     )
