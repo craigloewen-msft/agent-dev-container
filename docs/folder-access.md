@@ -13,11 +13,11 @@ container sees only the shared paths and the directories leading to them.
   container paths and shared read-write if they exist: `agency-dev-container claude -- --add-dir
   D:\shared-lib` gives Claude `/mnt/d/shared-lib`.
 * The agent's **Windows config** is shared, with only its data writable (e.g. [Claude's](agents/claude.md#config)).
-* Nothing else on the host is visible. The container has network access, except to
-  example.com's addresses (a hard-coded block list in `sandbox.rs`, enforced by MXC's
-  filtering proxy, so only proxy-aware TCP clients such as curl, npm and pip reach out,
-  also when the run forwards ports; images let `sudo` keep the proxy variables, so
-  `sudo apt-get install` works), and no host
+* Nothing else on the host is visible. The container's network access is limited to a
+  hard-coded allowlist (Anthropic, GitHub and npm on port 443: `ALLOWED_HOSTS` and
+  `ALLOWED_RANGES` in `sandbox.rs`, enforced by MXC's
+  filtering proxy, so only proxy-aware TCP clients such as curl, git over HTTPS and npm reach out,
+  also when the run forwards ports; images let `sudo` keep the proxy variables), and no host
   environment variables, except ones the definition names with `${localEnv:X}`. A
   definition only runs once you've approved it, so the agent can't add mounts or
   variables for itself (see [Approval](devcontainers.md#approval)).

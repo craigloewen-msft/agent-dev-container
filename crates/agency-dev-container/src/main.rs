@@ -19,8 +19,8 @@
 //! definition is restored. `--attach`
 //! opens a shell in the container another run is running for the folder ([`attach`]).
 //!
-//! [`Sandbox`] runs a container through `mxc_sdk`'s WSLC backend with network access (except
-//! to a hard-coded block list),
+//! [`Sandbox`] runs a container through `mxc_sdk`'s WSLC backend with network access only to
+//! a hard-coded allowlist (Anthropic, GitHub and npm),
 //! sharing only the workspace, the definition's mounts and paths in the arguments, at their
 //! WSL location ([`paths::container_path`]: `C:\src\app` → `/mnt/c/src/app`). WSLC has no
 //! TTY yet, so [`Sandbox::run_interactive`] starts the agent under `agency-dev-container-pty-shim`, a
