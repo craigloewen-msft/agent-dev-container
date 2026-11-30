@@ -92,6 +92,10 @@ const ALLOWED_HOSTS: &[&str] = &[
     "release-assets.githubusercontent.com",
     "registry.npmjs.org",
     "packagefeedproxy.microsoft.io",
+    // packagefeedproxy.microsoft.io redirects package downloads to Azure Artifacts.
+    "pkgs.dev.azure.com",
+    "pkgs.visualstudio.com",
+    "vsblob.vsassets.io",
 ];
 
 /// IPv4 ranges of the allowed hosts. MXC's proxy resolves names itself, and github.com and
@@ -100,12 +104,14 @@ const ALLOWED_HOSTS: &[&str] = &[
 /// <https://platform.claude.com/docs/en/api/ip-addresses>. GitHub's are the IPv4 `web`, `api`
 /// and `git` ranges from <https://api.github.com/meta> (2026-11-29, collapsed); refresh them
 /// if git in the container fails with "CONNECT tunnel failed, response 403".
-/// packagefeedproxy.microsoft.io's are the Azure Front Door blocks it rotates within.
+/// packagefeedproxy.microsoft.io's are the Azure Front Door blocks it rotates within, and
+/// those of the Azure Artifacts hosts it redirects package downloads to
+/// (`ms-feed-*.pkgs.visualstudio.com`, `*.vsblob.vsassets.io`, all on `bx-msedge.net`).
 const ALLOWED_RANGES: &[&str] = &[
     // Anthropic
     "160.79.104.0/23", "153.61.224.0/22",
-    // packagefeedproxy.microsoft.io
-    "150.171.109.0/24", "150.171.110.0/24",
+    // packagefeedproxy.microsoft.io, and the Azure Artifacts hosts it redirects to
+    "150.171.109.0/24", "150.171.110.0/24", "150.171.73.0/24", "150.171.74.0/24",
     // GitHub
     "4.149.173.80/28", "4.158.254.48/28", "4.159.108.160/28", "4.159.197.192/28", "4.163.8.144/28",
     "4.186.157.192/28", "4.187.247.160/28", "4.195.217.80/28", "4.196.32.112/28", "4.207.215.240/28",
