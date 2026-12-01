@@ -2,7 +2,7 @@
 //! the same config files as the tool on Windows, on every run and in every container.
 
 use crate::guard::{Check, Snapshot};
-use crate::paths::{self, Access};
+use crate::paths;
 use crate::shim::quote;
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
@@ -24,8 +24,9 @@ pub struct HostConfig {
     initial: Option<Vec<u8>>,
     links: Vec<String>,
     env: Vec<String>,
-    /// For a folder: the top-level entries shared read-write ([`writable_only`](Self::writable_only)).
-    writable: Option<(&'static [&'static str], &'static str)>,
+    /// For a folder: the top-level entries shared read-write, the settings entries created
+    /// when missing, and the advice ([`writable_only`](Self::writable_only)).
+    writable: Option<(&'static [&'static str], &'static [&'static str], &'static str)>,
     /// Files checked when the run ends ([`watch`](Self::watch)): `(path, parts, advice)`.
     watched: Vec<(&'static str, Parts, &'static str)>,
 }
@@ -70,14 +71,23 @@ impl HostConfig {
         self
     }
 
-    /// Shares only the folder's top-level entries named `names` read-write (a folder when the
-    /// name ends in `/`, else a file; created when missing). The folder itself is read-only,
-    /// so the container can't change or add settings, hooks or plugins that the tool on
-    /// Windows would run. (In a WSL distro, shared over NFS, only the other folders in it are
-    /// read-only.) A new entry, or a change to one, is warned about with `advice` when the
-    /// run ends.
-    pub fn writable_only(mut self, names: &'static [&'static str], advice: &'static str) -> Self {
-        self.writable = Some((names, advice));
+    /// Shares only the folder's data, its top-level entries named `names`, read-write: every
+    /// other entry there when the run starts is read-only, so the container can't change
+    /// settings, hooks or plugins that the tool on Windows would run. The folder itself stays
+    /// writable, as tools make short-lived entries in it (Claude Code's sign-in refresh lock
+    /// folder) and save data by writing a new file and renaming it into place. So that the
+    /// container can't add settings the tool on Windows would follow, the `settings` entries (a
+    /// folder when the name ends in `/`, else a file, a JSON one as `{}`) are created first
+    /// when missing. (In a WSL distro, shared over NFS, which only shares folders, only the
+    /// other folders are read-only.) A new entry, or a change to one, is warned about with
+    /// `advice` when the run ends.
+    pub fn writable_only(
+        mut self,
+        names: &'static [&'static str],
+        settings: &'static [&'static str],
+        advice: &'static str,
+    ) -> Self {
+        self.writable = Some((names, settings, advice));
         self
     }
 
@@ -124,23 +134,19 @@ impl HostConfig {
         let container = paths::container_path(&host)?;
         let links = self.links.iter().map(|rel| Ok((relative(rel)?, container.clone()))).collect::<Result<_>>()?;
         let env = self.env.iter().map(|var| (var.clone(), container.clone())).collect();
-        let mut access = Access::ReadWrite;
-        let mut readwrite = Vec::new();
         let mut readonly = Vec::new();
         let mut checks = Vec::new();
-        if let Some((names, advice)) = self.writable {
-            if paths::wsl_path(&host).is_some() {
-                // Distro folders are shared over NFS, which only shares folders, so the folder
-                // stays writable with the other folders in it read-only.
-                readonly.extend(
-                    protected(&path, names).into_iter().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()),
-                );
-            } else {
-                // The folder is read-only, so nothing can be added to it, and only its data is
-                // shared read-write (created first, as a mount needs something to mount).
-                access = Access::ReadOnly;
-                for &entry in names {
-                    readwrite.push(data_entry(&path, entry)?);
+        if let Some((names, settings, advice)) = self.writable {
+            for &entry in settings {
+                create_entry(&path, entry)?;
+            }
+            // Distro folders are shared over NFS, which only shares folders, so only the
+            // folders in them can be read-only.
+            let files_too = paths::wsl_path(&host).is_none();
+            for entry in protected(&path, names) {
+                if files_too || entry.is_dir() {
+                    // The entry itself, not what it links to.
+                    readonly.push(Path::new(&host).join(name(&entry)).to_string_lossy().into_owned());
                 }
             }
             let dir = path.clone();
@@ -152,18 +158,16 @@ impl HostConfig {
             let file = if rel.is_empty() { path.clone() } else { path.join(rel) };
             checks.push(Check::new(file.to_string_lossy().into_owned(), advice, move || parts(&file)));
         }
-        Ok(Prepared { host, access, env, links, readwrite, readonly, checks })
+        Ok(Prepared { host, env, links, readonly, checks })
     }
 }
 
 pub(crate) struct Prepared {
+    /// The normalized host path, shared read-write.
     pub host: String,
-    pub access: Access,
     pub env: Vec<(String, String)>,
     /// `($HOME-relative link, container path it points to)`.
     pub links: Vec<(String, String)>,
-    /// Host paths in it to share read-write.
-    pub readwrite: Vec<String>,
     /// Host paths in it to share read-only.
     pub readonly: Vec<String>,
     pub checks: Vec<Check>,
@@ -181,18 +185,18 @@ fn create_file(path: &Path, initial: &[u8]) -> Result<()> {
     }
 }
 
-/// Data entry `entry` of folder `dir` (a folder when it ends in `/`, else a file), created
-/// when missing (a JSON file as `{}`), as a normalized host path.
-fn data_entry(dir: &Path, entry: &str) -> Result<String> {
+/// Creates entry `entry` of folder `dir` (a folder when it ends in `/`, else a file, a JSON
+/// one as `{}`) when it's missing.
+fn create_entry(dir: &Path, entry: &str) -> Result<()> {
     let path = dir.join(entry.trim_end_matches('/'));
-    if !path.exists() {
-        if entry.ends_with('/') {
-            std::fs::create_dir_all(&path).map_err(|e| Error::io(format!("creating {}", path.display()), e))?;
-        } else {
-            create_file(&path, if entry.ends_with(".json") { b"{}" } else { b"" })?;
-        }
+    if path.exists() {
+        return Ok(());
     }
-    paths::host_path(&path)
+    if entry.ends_with('/') {
+        std::fs::create_dir_all(&path).map_err(|e| Error::io(format!("creating {}", path.display()), e))
+    } else {
+        create_file(&path, if entry.ends_with(".json") { b"{}" } else { b"" })
+    }
 }
 
 /// The top-level entries of folder `dir` not named in `writable`.

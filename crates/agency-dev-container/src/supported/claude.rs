@@ -24,14 +24,21 @@ fn add_hint(hint: String, args: Vec<String>) -> Vec<String> {
     ["--append-system-prompt".to_string(), hint].into_iter().chain(args).collect()
 }
 
-/// What Claude Code writes as it runs in `.claude` (folders end in `/`). The rest (settings,
-/// `CLAUDE.md`, plugins, skills, commands, agents, hooks) is read-only in the container, and
-/// nothing can be added, since Claude Code on Windows runs or follows it.
+/// What Claude Code writes as it runs in `.claude` (folders end in `/`), including its sign-in
+/// refresh locks, folders it makes and removes. The rest (settings, `CLAUDE.md`, plugins,
+/// skills, commands, agents) is read-only in the container, since Claude Code on Windows runs
+/// or follows it.
 const DATA: &[&str] = &[
     ".claude.json",
     ".credentials.json",
     ".last-cleanup",
     ".last-update-result.json",
+    ".oauth_refresh.lock/",
+    ".oauth_refresh.lock.owner",
+    ".cloud_sessions_oauth_refresh.lock/",
+    ".cloud_sessions_oauth_refresh.lock.owner",
+    ".design_oauth_refresh.lock/",
+    ".design_oauth_refresh.lock.owner",
     "backups/",
     "cache/",
     "debug/",
@@ -53,6 +60,10 @@ const DATA: &[&str] = &[
     "todos/",
 ];
 
+/// What Claude Code on Windows runs or follows in `.claude`, created when missing so that the
+/// container can't add it (see [`HostConfig::writable_only`]).
+const SETTINGS: &[&str] = &["settings.json", "CLAUDE.md", "agents/", "commands/", "skills/", "output-styles/", "plugins/"];
+
 const SETTINGS_ADVICE: &str = "Claude Code on Windows reads its settings, hooks, plugins and instructions there, \
                                so if you didn't make this change on Windows during the session, review it.";
 const MCP_ADVICE: &str = "Claude Code on Windows starts the MCP servers named there, so if you didn't add them on \
@@ -69,12 +80,12 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
             sandbox.config(
                 HostConfig::dir(dir)
                     .env("CLAUDE_CONFIG_DIR")
-                    .writable_only(DATA, SETTINGS_ADVICE)
+                    .writable_only(DATA, SETTINGS, SETTINGS_ADVICE)
                     .watch(".claude.json", mcp_servers, MCP_ADVICE),
             )
         }
         None => {
-            let home = HostConfig::home_dir(".claude").writable_only(DATA, SETTINGS_ADVICE);
+            let home = HostConfig::home_dir(".claude").writable_only(DATA, SETTINGS, SETTINGS_ADVICE);
             match home.host_path() {
                 Ok(path) if path.exists() => log(&format!("Using the Windows Claude Code config in {}", path.display())),
                 Ok(path) => log(&format!("No Claude Code config yet; setup in the container is saved to {}", path.display())),

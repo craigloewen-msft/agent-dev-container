@@ -24,13 +24,16 @@ Windows or in any container, and every run, every agent and Claude on Windows us
   shared and linked into the container as `~/.claude` and `~/.claude.json`. Nothing is
   copied, merged or locked. A change on either side is visible on the other right away.
 * Only what Claude writes as it runs is **writable**: `.claude.json`, credentials, history,
-  sessions, projects, caches and similar (`DATA` in
-  [`claude.rs`](../../crates/agency-dev-container/src/supported/claude.rs)); missing ones
-  are created at start. Everything else in `.claude`, such as `settings.json`, `CLAUDE.md`,
-  plugins and skills, is **read-only**, and so is the folder itself, so the container can't
-  add new files there either. Claude on Windows runs or follows them (hooks, status line,
-  MCP servers, plugins). So in the container, `/config` changes, `claude plugin install`
-  and similar fail; make them on Windows.
+  sessions, projects, caches, its sign-in refresh locks and similar (`DATA` in
+  [`claude.rs`](../../crates/agency-dev-container/src/supported/claude.rs)). Every other
+  entry in `.claude`, such as `settings.json`, `CLAUDE.md`, agents, commands, plugins and
+  skills, is **read-only**: Claude on Windows runs or follows them (hooks, status line, MCP
+  servers, plugins). Those that are missing are created at start (`SETTINGS`), so the
+  container can't add them either. So in the container, `/config` changes,
+  `claude plugin install` and similar fail; make them on Windows. The folder itself stays
+  writable, because Claude makes a lock folder there to refresh its sign-in, and saves
+  credentials by writing a new file and renaming it into place; a new entry there is warned
+  about when the run ends.
 * When the run ends, you get a **warning** if the container changed something Claude on
   Windows would run or follow: the MCP server settings in `.claude.json`, or a new git
   repository in the workspace. Nothing is undone. If you didn't make the change on Windows

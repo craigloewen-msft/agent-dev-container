@@ -437,10 +437,7 @@ impl Sandbox {
         let mut checks = Vec::new();
         for config in &self.configs {
             let prepared = config.prepare()?;
-            mounts.add(prepared.host, prepared.access);
-            for path in prepared.readwrite {
-                mounts.add(path, Access::ReadWrite);
-            }
+            mounts.add(prepared.host, Access::ReadWrite);
             for path in prepared.readonly {
                 mounts.add(path, Access::ReadOnly);
             }
