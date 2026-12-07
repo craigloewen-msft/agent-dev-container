@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.1.0 to publish a release with agent-dev-container-windows-x64.zip.
+# Push a tag like v1.0.0 to publish a release with agent-dev-container-windows-x64.zip.
 on:
   push:
     tags: ["v*"]
