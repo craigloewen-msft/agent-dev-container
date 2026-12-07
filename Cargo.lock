@@ -734,8 +734,8 @@ dependencies = [
 
 [[package]]
 name = "mxc-sdk"
-version = "1.1.0"
-source = "git+https://github.com/craigloewen-msft/mxc?rev=369545666cc0330888009d31fd0f9181c759304a#369545666cc0330888009d31fd0f9181c759304a"
+version = "1.2.0"
+source = "git+https://github.com/craigloewen-msft/mxc?rev=24a5b9b6a74b55557a41213e2d192cca63417689#24a5b9b6a74b55557a41213e2d192cca63417689"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

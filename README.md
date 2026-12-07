@@ -35,10 +35,9 @@ More can be added: see [docs/adding-agents.md](docs/adding-agents.md).
 ## Installing
 
 Requirements: Windows 11 with **WSL ≥ 3.0.5** (`wsl --update`), Rust ≥ 1.93 (MSVC) with
-`rustup target add x86_64-unknown-linux-musl`. MXC (`mxc-sdk`) comes from a pinned
-microsoft/mxc commit until a release after 1.1.0 includes port forwarding through its
-filtering proxy (microsoft/mxc#1799), plus one commit adding named volumes that isn't merged
-yet (see `[patch]` in [Cargo.toml](Cargo.toml)); building needs access to github.com.
+`rustup target add x86_64-unknown-linux-musl`. MXC (`mxc-sdk` 1.2.0) is patched with one
+commit adding named volumes that isn't in a release yet (see `[patch]` in
+[Cargo.toml](Cargo.toml)); building needs access to github.com.
 
 ```powershell
 cargo install --path crates\agent-dev-container

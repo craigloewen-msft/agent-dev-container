@@ -17,17 +17,18 @@ rust-version = "1.93"
 [workspace.dependencies]
 devcontainer-spec = { path = "crates/devcontainer-spec", version = "0.1.0" }
 agent-dev-container-protocol = { path = "crates/agent-dev-container-protocol", version = "0.1.0" }
-mxc-sdk = { git = "https://github.com/microsoft/mxc", rev = "2fe492585ec60c0606ecd6fdcf84ecccb623fa72", features = ["wslc"] }
+mxc-sdk = { version = "1.2.0", features = ["wslc"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2"
 
-# Temporary: named volume support (WslcConfig::named_volumes) is one commit on top of the rev
-# above, on branch user/crloewen/wslc-named-volumes. Remove this and bump the rev once it's
-# merged into microsoft/mxc. To build against a local MXC checkout instead, override it in
-# .cargo/config.toml with `[patch."https://github.com/microsoft/mxc"] mxc-sdk = { path = "..." }`.
-[patch."https://github.com/microsoft/mxc"]
-mxc-sdk = { git = "https://github.com/craigloewen-msft/mxc", rev = "369545666cc0330888009d31fd0f9181c759304a" }
+# Temporary: named volume support (WslcConfig::named_volumes) isn't in microsoft/mxc yet. It's
+# one commit on top of microsoft/mxc main (8e65b18), on the fork's branch
+# user/crloewen/wslc-named-volumes. Remove this once a release includes it. To build against a
+# local MXC checkout instead, override it in .cargo/config.toml with
+# `[patch.crates-io] mxc-sdk = { path = "..." }`.
+[patch.crates-io]
+mxc-sdk = { git = "https://github.com/craigloewen-msft/mxc", rev = "24a5b9b6a74b55557a41213e2d192cca63417689" }
 
 [profile.release]
 lto = "thin"
