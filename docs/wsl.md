@@ -13,7 +13,7 @@ by you, with Linux semantics (case-sensitive names, permissions, symlinks).
 
 ## Installing
 
-1. Install `agent-dev-container.exe` on Windows (see [Installing](../README.md#installing)).
+1. Install `agent-dev-container.exe` on Windows (see [Quick start](../README.md#quick-start)).
 2. In the distro:
 
    ```bash
@@ -25,7 +25,7 @@ by you, with Linux semantics (case-sensitive names, permissions, symlinks).
 The installer:
 
 * finds `agent-dev-container.exe` at `$AGENT_DEV_CONTAINER_EXE`, else on the Windows
-  `PATH`, else in `%USERPROFILE%\.cargo\bin`;
+  `PATH`, else in `%LOCALAPPDATA%\Programs\agent-dev-container` or `%USERPROFILE%\.cargo\bin`;
 * installs [WSLc-remote](https://github.com/craigloewen-msft/WSLc-remote) (`wslc`), from this
   repo's [`third_party/wslc-remote`](../third_party/wslc-remote) at the same ref, and the
   NFS server it needs, `wslc-remote-unfsd` (UNFS3 built from source with WSLc-remote's

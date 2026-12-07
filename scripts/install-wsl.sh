@@ -16,7 +16,7 @@
 #   --skip-deps    don't build unfsd           (AGENT_DEV_CONTAINER_SKIP_DEPS=1)
 #
 # agent-dev-container.exe is found at $AGENT_DEV_CONTAINER_EXE, else on the Windows PATH,
-# else in %USERPROFILE%\.cargo\bin.
+# else in %LOCALAPPDATA%\Programs\agent-dev-container (install.ps1) or %USERPROFILE%\.cargo\bin.
 set -euo pipefail
 
 REPO_SLUG="${AGENT_DEV_CONTAINER_REPO:-craigloewen-msft/agent-dev-container}"
@@ -76,15 +76,18 @@ find_exe() {
   fi
   if exe="$(command -v agent-dev-container.exe 2>/dev/null)"; then echo "$exe"; return 0; fi
   local profile
-  if profile="$(windows_profile)" && [[ -f "$profile/.cargo/bin/agent-dev-container.exe" ]]; then
-    echo "$profile/.cargo/bin/agent-dev-container.exe"; return 0
+  if profile="$(windows_profile)"; then
+    for exe in "$profile/AppData/Local/Programs/agent-dev-container/agent-dev-container.exe" \
+               "$profile/.cargo/bin/agent-dev-container.exe"; do
+      [[ -f "$exe" ]] && { echo "$exe"; return 0; }
+    done
   fi
   return 1
 }
 
 EXE="$(find_exe)" || die "agent-dev-container.exe was not found. Install it on Windows first (see
-  https://github.com/$REPO_SLUG#installing), then run this again, or set AGENT_DEV_CONTAINER_EXE
-  to its path in this distro (e.g. /mnt/c/Users/me/.cargo/bin/agent-dev-container.exe)."
+  https://github.com/$REPO_SLUG#quick-start), then run this again, or set AGENT_DEV_CONTAINER_EXE
+  to its path in this distro (e.g. /mnt/c/Users/me/AppData/Local/Programs/agent-dev-container/agent-dev-container.exe)."
 info "using $EXE"
 for file in wslcsdk.dll mxc-wslc-gateway.tar; do
   [[ -f "$(dirname "$EXE")/$file" ]] \

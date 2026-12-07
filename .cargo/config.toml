@@ -5,3 +5,11 @@ linker = "rust-lld"
 
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
+
+# Link the C runtime statically, so agent-dev-container.exe doesn't need the Visual C++
+# Redistributable (wslcsdk.dll needs only the Universal CRT, which Windows includes).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
