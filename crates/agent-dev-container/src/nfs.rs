@@ -97,10 +97,8 @@ impl Mounts {
         };
         for mount in &self.mounts {
             let needle = sh_quote(&format!(" {} nfs ", mounts_escape(target(mount))));
-            script += &wait(
-                format!("grep -qF -- {needle} /proc/self/mounts"),
-                &format!("the NFS mount {}", target(mount)),
-            );
+            script +=
+                &wait(format!("grep -qF -- {needle} /proc/self/mounts"), &format!("the NFS mount {}", target(mount)));
         }
         // A volume is in place once it's mounted after every NFS mount around it.
         for volume in &self.volumes {

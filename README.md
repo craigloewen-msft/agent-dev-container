@@ -37,15 +37,18 @@ More can be added: see [docs/adding-agents.md](docs/adding-agents.md).
 Requirements: Windows 11 with **WSL ≥ 3.0.5** (`wsl --update`), Rust ≥ 1.93 (MSVC) with
 `rustup target add x86_64-unknown-linux-musl`. MXC (`mxc-sdk`) comes from a pinned
 microsoft/mxc commit until a release after 1.1.0 includes port forwarding through its
-filtering proxy (microsoft/mxc#1799); building needs access to github.com.
+filtering proxy (microsoft/mxc#1799), plus one commit adding named volumes that isn't merged
+yet (see `[patch]` in [Cargo.toml](Cargo.toml)); building needs access to github.com.
 
 ```powershell
 cargo install --path crates\agent-dev-container
-Copy-Item target\release\wslcsdk.dll, target\release\mxc-wslc-gateway.tar $env:USERPROFILE\.cargo\bin\
+Get-ChildItem target\release -Depth 1 -Include wslcsdk.dll, mxc-wslc-gateway.tar -Recurse |
+  Sort-Object LastWriteTime | Copy-Item -Destination $env:USERPROFILE\.cargo\bin\
 ```
 
 `agent-dev-container.exe` needs `wslcsdk.dll` and `mxc-wslc-gateway.tar` (the image of MXC's
-filtering proxy) next to it; the build stages both into `target\<profile>\`. Copy both again
+filtering proxy) next to it. The build stages both into `target\<profile>\build\`
+(`target\<profile>\` with older Cargo versions). Copy both again
 after every update: the proxy image must match the MXC version built into the executable.
 Images are built on first run.
 
@@ -55,3 +58,13 @@ as well as `/mnt/c`. See [docs/wsl.md](docs/wsl.md).
 
 [`crates/devcontainer-spec`](crates/devcontainer-spec) is a standalone `devcontainer.json` and
 Features library, usable without agent-dev-container.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately, as described in
+[SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE). [`third_party/wslc-remote`](third_party/wslc-remote) is
+[MIT](third_party/wslc-remote/LICENSE) too.

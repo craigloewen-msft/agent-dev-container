@@ -28,7 +28,8 @@ pub fn download_feature(agent: &ureq::Agent, reference: &OciReference) -> Result
     let fail = |message: String| Error::Fetch { reference: reference.to_string(), message };
     let OciReference { registry, repository, version } = reference;
     let mut token = None;
-    let manifest = get(agent, &format!("https://{registry}/v2/{repository}/manifests/{version}"), &mut token).map_err(fail)?;
+    let manifest =
+        get(agent, &format!("https://{registry}/v2/{repository}/manifests/{version}"), &mut token).map_err(fail)?;
     let manifest: Value = serde_json::from_slice(&manifest).map_err(|e| fail(format!("invalid manifest: {e}")))?;
     let digest = manifest["layers"][0]["digest"].as_str().ok_or_else(|| fail("the manifest has no layers".into()))?;
     let blob = get(agent, &format!("https://{registry}/v2/{repository}/blobs/{digest}"), &mut token).map_err(fail)?;
@@ -48,13 +49,14 @@ pub fn unpack_feature(reference: &OciReference, tarball: &[u8], dir: &Path) -> R
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
     let partial = parent.join(format!("{name}.{}.partial", std::process::id()));
     let _ = std::fs::remove_dir_all(&partial);
-    let result = tar::Archive::new(tarball).unpack(&partial).map_err(|e| fail(format!("unpacking: {e}"))).and_then(|()| {
-        if partial.join("devcontainer-feature.json").is_file() {
-            Ok(())
-        } else {
-            Err(fail("it has no devcontainer-feature.json".into()))
-        }
-    });
+    let result =
+        tar::Archive::new(tarball).unpack(&partial).map_err(|e| fail(format!("unpacking: {e}"))).and_then(|()| {
+            if partial.join("devcontainer-feature.json").is_file() {
+                Ok(())
+            } else {
+                Err(fail("it has no devcontainer-feature.json".into()))
+            }
+        });
     if let Err(e) = result {
         let _ = std::fs::remove_dir_all(&partial);
         return Err(e);
@@ -70,8 +72,7 @@ fn get(agent: &ureq::Agent, url: &str, token: &mut Option<String>) -> std::resul
         if let Some(token) = token.as_deref() {
             request = request.header("Authorization", &format!("Bearer {token}"));
         }
-        let response =
-            request.config().http_status_as_error(false).build().call().map_err(|e| e.to_string())?;
+        let response = request.config().http_status_as_error(false).build().call().map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
         if status == 401 && token.is_none() {
             let challenge = response

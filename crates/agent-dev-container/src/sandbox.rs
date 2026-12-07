@@ -107,6 +107,7 @@ const ALLOWED_HOSTS: &[&str] = &[
 /// packagefeedproxy.microsoft.io's are the Azure Front Door blocks it rotates within, and
 /// those of the Azure Artifacts hosts it redirects package downloads to
 /// (`ms-feed-*.pkgs.visualstudio.com`, `*.vsblob.vsassets.io`, all on `bx-msedge.net`).
+#[rustfmt::skip]
 const ALLOWED_RANGES: &[&str] = &[
     // Anthropic
     "160.79.104.0/23", "153.61.224.0/22",
@@ -233,7 +234,10 @@ impl Sandbox {
             let rw: Vec<&str> = fs.readwrite_paths.iter().map(String::as_str).collect();
             let ro: Vec<&str> = fs.readonly_paths.iter().map(String::as_str).filter(|p| *p != shim).collect();
             let outer = |p: &str, shares: &[&str]| {
-                shares.iter().enumerate().find_map(|(i, s)| Path::new(p).strip_prefix(s).ok().map(|rel| (i, rel.display().to_string())))
+                shares
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, s)| Path::new(p).strip_prefix(s).ok().map(|rel| (i, rel.display().to_string())))
             };
             let mut except: Vec<Vec<String>> = vec![Vec::new(); rw.len() + ro.len()];
             let mut nested = vec![false; rw.len() + ro.len()];
@@ -281,8 +285,7 @@ impl Sandbox {
                 messages.info(&format!("Keeping {} in {}", volumes.join(", "), run.store.dir().display()));
             }
             if !port_mappings.is_empty() {
-                let ports: Vec<String> =
-                    port_mappings.iter().map(|p| crate::devcontainer::port_text(*p)).collect();
+                let ports: Vec<String> = port_mappings.iter().map(|p| crate::devcontainer::port_text(*p)).collect();
                 messages.info(&format!(
                     "Forwarding {} (servers in the container must listen on 0.0.0.0, e.g. vite --host)",
                     ports.join(", ")

@@ -76,7 +76,9 @@ pub(crate) fn features(config: &Config, refresh: bool, messages: &Messages) -> R
         features.push(feature);
     }
     for (feature, dependency) in devcontainer_spec::missing_dependencies(&features, &[]) {
-        messages.warn(&format!("Feature {feature} depends on {dependency}, which isn't in the definition; add it to features"));
+        messages.warn(&format!(
+            "Feature {feature} depends on {dependency}, which isn't in the definition; add it to features"
+        ));
     }
     Ok(devcontainer_spec::install_order(features, &config.spec.override_feature_install_order))
 }
@@ -585,7 +587,13 @@ impl Base {
     /// which the image's id is made from: a pulled one by its digest; a built one by building
     /// its Dockerfile there too (which needn't come out byte for byte the same). Says whether
     /// the store has it.
-    fn ensure_same(&self, info: &Inspected, rebuild: bool, session: &StoreSession, messages: &Messages) -> Result<bool> {
+    fn ensure_same(
+        &self,
+        info: &Inspected,
+        rebuild: bool,
+        session: &StoreSession,
+        messages: &Messages,
+    ) -> Result<bool> {
         let Base::Pulled(image) = self else {
             self.ensure(rebuild, Some(session), messages)?;
             return Ok(true);
@@ -730,7 +738,8 @@ fn inspect(image: &str, session: Option<&str>) -> Result<Inspected> {
         .stderr(Stdio::piped())
         .output()
         .map_err(wslc_missing)?;
-    let failed = || Error::DevContainer(format!("image {image} not found: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    let failed =
+        || Error::DevContainer(format!("image {image} not found: {}", String::from_utf8_lossy(&output.stderr).trim()));
     if !output.status.success() {
         return Err(failed());
     }
@@ -789,10 +798,8 @@ fn run(cmd: &mut Command, what: &str) -> Result<()> {
 
 /// Hashes the files under `dir` (paths relative to `root`, and contents), in name order.
 fn hash_dir(hash: &mut Sha256, root: &Path, dir: &Path) -> Result<()> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)
-        .map_err(|e| Error::io(format!("reading {}", dir.display()), e))?
-        .flatten()
-        .collect();
+    let mut entries: Vec<_> =
+        std::fs::read_dir(dir).map_err(|e| Error::io(format!("reading {}", dir.display()), e))?.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let path = entry.path();

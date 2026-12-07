@@ -118,8 +118,7 @@ pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContai
     let features = build::features(config, options.rebuild, options.messages)?;
     let mut image =
         build::image(config, &features, options.image_name, options.rebuild, options.store, options.messages)?;
-    let volume_owner =
-        if config.volumes.is_empty() { None } else { build::owner(&mut image, options.messages) };
+    let volume_owner = if config.volumes.is_empty() { None } else { build::owner(&mut image, options.messages) };
     let environment = image.merged.environment(&image.env);
 
     let (mut create_commands, mut start_commands) = (Vec::new(), Vec::new());
@@ -210,8 +209,7 @@ impl DevContainer {
         };
         let mut script = String::new();
         for command in &self.create_commands {
-            let message =
-                format!("error: {} failed; fix it in {} and run again", command.stage, self.config.display());
+            let message = format!("error: {} failed; fix it in {} and run again", command.stage, self.config.display());
             script += &run(command, &format!("{{ printf '%s\\n' {} >&2; exit 1; }}", quote(&message)));
         }
         for command in &self.start_commands {

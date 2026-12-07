@@ -152,7 +152,8 @@ fn output(mut command: Command, what: &str) -> Result<String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let reason = stderr.lines().next().unwrap_or("").trim();
-        let reason = if reason.is_empty() { format!("wslc.exe failed ({})", output.status) } else { reason.to_string() };
+        let reason =
+            if reason.is_empty() { format!("wslc.exe failed ({})", output.status) } else { reason.to_string() };
         return Err(Error::Attach(format!("{what}: {reason}")));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())

@@ -22,9 +22,14 @@ impl Variables {
     ///
     /// `${devcontainerId}` is a hash of the workspace and definition paths: stable for a
     /// workspace, but not the value other implementations derive from container labels.
-    pub fn new(local_workspace_folder: &Path, container_workspace_folder: impl Into<String>, config_file: &Path) -> Self {
+    pub fn new(
+        local_workspace_folder: &Path,
+        container_workspace_folder: impl Into<String>,
+        config_file: &Path,
+    ) -> Self {
         let local = local_workspace_folder.to_string_lossy().into_owned();
-        let digest = Sha256::digest(format!("{}\0{}", local.to_lowercase(), config_file.to_string_lossy().to_lowercase()));
+        let digest =
+            Sha256::digest(format!("{}\0{}", local.to_lowercase(), config_file.to_string_lossy().to_lowercase()));
         Self {
             local_workspace_folder: local,
             container_workspace_folder: container_workspace_folder.into(),

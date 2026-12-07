@@ -79,14 +79,7 @@ impl Agents {
         };
         let (dev_container, store) = self.build(&used, &workspace, args.rebuild, None)?;
 
-        Ok(Session {
-            agents: self.clone(),
-            kind,
-            workspace,
-            source: current,
-            dev_container,
-            store,
-        })
+        Ok(Session { agents: self.clone(), kind, workspace, source: current, dev_container, store })
     }
 
     /// Asks the user to approve definition `current` of host folder `workspace` if it isn't
@@ -126,7 +119,8 @@ impl Agents {
             self.messages.warn(warning);
         }
         let data = devcontainer::data_dir();
-        let writable = config.shares.iter().filter(|(_, access)| *access == Access::ReadWrite).map(|(p, _)| p.as_path());
+        let writable =
+            config.shares.iter().filter(|(_, access)| *access == Access::ReadWrite).map(|(p, _)| p.as_path());
         if let Some(folder) = std::iter::once(config.workspace()).chain(writable).find(|f| paths::is_within(f, &data)) {
             self.messages.warn(&format!(
                 "{} is shared read-write and contains {}, where approved definitions are kept, so the agent \
@@ -144,12 +138,7 @@ impl Agents {
         };
         let dev_container = devcontainer::build(
             &config,
-            &BuildOptions {
-                image_name: images::IMAGE_NAME,
-                rebuild,
-                store: Some(&store),
-                messages: &self.messages,
-            },
+            &BuildOptions { image_name: images::IMAGE_NAME, rebuild, store: Some(&store), messages: &self.messages },
         )?;
         self.prune(&dev_container);
         Ok((dev_container, store))

@@ -229,9 +229,9 @@ pub(crate) fn check(
             ));
             Ok(Checked::Kept(approved))
         }
-        (None, None) => Err(Error::DevContainer(format!(
-            "{text}\nRun agent-dev-container in a terminal to review and approve it"
-        ))),
+        (None, None) => {
+            Err(Error::DevContainer(format!("{text}\nRun agent-dev-container in a terminal to review and approve it")))
+        }
     }
 }
 
@@ -273,18 +273,12 @@ pub(crate) fn review(old: Option<&Source>, new: &Source, workspace: &Path) -> Ve
     }
     let old_ports = old.and_then(|s| Config::from_source(s, workspace).ok()).map(|c| c.ports).unwrap_or_default();
     for port in config.ports.iter().filter(|p| !old_ports.contains(p)) {
-        out.push(format!(
-            "note: forwards Windows {} to the container",
-            super::port_text(*port)
-        ));
+        out.push(format!("note: forwards Windows {} to the container", super::port_text(*port)));
     }
     for (what, path) in config.build_inputs() {
         let path = paths::host_path(&path).map(PathBuf::from).unwrap_or(path);
         if !paths::is_within(config.workspace(), &path) {
-            out.push(format!(
-                "note: the image build reads {what} {}, outside the workspace",
-                path.display()
-            ));
+            out.push(format!("note: the image build reads {what} {}, outside the workspace", path.display()));
         }
     }
     out
@@ -302,7 +296,9 @@ fn diff(path: &str, old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Stri
     }
     if path == "mounts" {
         let empty = Vec::new();
-        if let (Some(old), Some(new)) = (old.map_or(Some(&empty), Value::as_array), new.map_or(Some(&empty), Value::as_array)) {
+        if let (Some(old), Some(new)) =
+            (old.map_or(Some(&empty), Value::as_array), new.map_or(Some(&empty), Value::as_array))
+        {
             out.extend(old.iter().filter(|m| !new.contains(m)).map(|m| format!("- mounts: {}", show(m))));
             out.extend(new.iter().filter(|m| !old.contains(m)).map(|m| format!("+ mounts: {}", show(m))));
             return;
@@ -312,7 +308,8 @@ fn diff(path: &str, old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Stri
     // Objects are compared key by key; an object added or removed whole is listed by key too,
     // unless it's empty.
     let nonempty = |v: Option<&Value>| v.is_none_or(|v| v.as_object().is_some_and(|o| !o.is_empty()));
-    if let (Some(o), Some(n)) = (old.map_or(Some(&empty), Value::as_object), new.map_or(Some(&empty), Value::as_object)) {
+    if let (Some(o), Some(n)) = (old.map_or(Some(&empty), Value::as_object), new.map_or(Some(&empty), Value::as_object))
+    {
         if (old.is_some() || nonempty(new)) && (new.is_some() || nonempty(old)) {
             let keys: BTreeSet<&String> = o.keys().chain(n.keys()).collect();
             for key in keys {

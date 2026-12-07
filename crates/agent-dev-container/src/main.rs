@@ -56,8 +56,8 @@ use anyhow::Context;
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 use config::HostConfig;
 use devcontainer::{Messages, CONFIG_ENV};
-use owo_colors::OwoColorize;
 use error::{Error, Result};
+use owo_colors::OwoColorize;
 use sandbox::Sandbox;
 use std::io::IsTerminal;
 use std::path::Path;
@@ -154,8 +154,11 @@ fn run(agent: &'static Supported, args: RunArgs) -> anyhow::Result<i32> {
         match session.apply_change()? {
             Change::Built => log(&format!(
                 "{}",
-                format!("The dev container is rebuilt with the new definition, ready for the next run of {}", agent.title)
-                    .green()
+                format!(
+                    "The dev container is rebuilt with the new definition, ready for the next run of {}",
+                    agent.title
+                )
+                .green()
             )),
             Change::Discarded => log(&format!("Discarded the change; {config} is back to the approved version")),
             Change::Unchanged => log("Nothing that affects the container changed"),

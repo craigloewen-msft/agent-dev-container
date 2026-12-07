@@ -66,11 +66,13 @@ pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Me
     for state in unfinished(&dir) {
         // A config check is compared with this run's, taken just now.
         let checks = state.checks.iter().map(|(path, advice, before)| {
-            let changed = guard.checks.iter().find(|c| c.path == *path).map_or_else(Vec::new, |c| diff(before, &c.before));
+            let changed =
+                guard.checks.iter().find(|c| c.path == *path).map_or_else(Vec::new, |c| diff(before, &c.before));
             (path.clone(), advice.clone(), changed)
         });
         let warnings = warnings(&state.roots, &state.repos, &state.hooks, checks);
-        guard.warn(warnings.into_iter().map(|w| format!("An earlier run didn't end cleanly, so it's checked now: {w}")));
+        guard
+            .warn(warnings.into_iter().map(|w| format!("An earlier run didn't end cleanly, so it's checked now: {w}")));
     }
     let state = State {
         roots: guard.roots.clone(),
@@ -223,7 +225,11 @@ pub(crate) struct Check {
 impl Check {
     /// Takes `snapshot` of `path` now, to compare when the run ends. `advice` tells the user
     /// what to do about a change.
-    pub(crate) fn new(path: impl Into<String>, advice: impl Into<String>, snapshot: impl Fn() -> Snapshot + Send + 'static) -> Self {
+    pub(crate) fn new(
+        path: impl Into<String>,
+        advice: impl Into<String>,
+        snapshot: impl Fn() -> Snapshot + Send + 'static,
+    ) -> Self {
         let before = snapshot();
         Self { path: path.into(), advice: advice.into(), snapshot: Box::new(snapshot), before }
     }

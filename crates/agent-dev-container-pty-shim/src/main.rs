@@ -45,11 +45,8 @@ mod linux {
         let mut it = std::env::args_os().skip(1);
         while let Some(a) = it.next() {
             let flag = a.to_string_lossy().into_owned();
-            let mut value = || {
-                it.next()
-                    .map(|v| v.to_string_lossy().into_owned())
-                    .ok_or_else(|| format!("{flag} needs a value"))
-            };
+            let mut value =
+                || it.next().map(|v| v.to_string_lossy().into_owned()).ok_or_else(|| format!("{flag} needs a value"));
             match flag.as_str() {
                 "--cols" => args.cols = value()?.parse().map_err(|_| "bad --cols")?,
                 "--rows" => args.rows = value()?.parse().map_err(|_| "bad --rows")?,
@@ -217,9 +214,7 @@ mod linux {
         let (mut master, mut slave) = (-1, -1);
         let ws = winsize(cols, rows);
         // SAFETY: valid out-pointers; name/termios are optional and passed as null.
-        let rc = unsafe {
-            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), &ws)
-        };
+        let rc = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), &ws) };
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }

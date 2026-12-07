@@ -118,7 +118,8 @@ pub(crate) fn record(config: &Path, tag: &str, base: Option<&str>) -> Result<Ret
     let dir = images_dir();
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
     let lock_path = dir.join("index.lock");
-    let lock = std::fs::File::create(&lock_path).map_err(|e| Error::io(format!("creating {}", lock_path.display()), e))?;
+    let lock =
+        std::fs::File::create(&lock_path).map_err(|e| Error::io(format!("creating {}", lock_path.display()), e))?;
     lock.lock().map_err(|e| Error::io(format!("locking {}", lock_path.display()), e))?;
 
     let path = dir.join("index.json");
@@ -432,11 +433,7 @@ fn has_volume(dir: &Path, name: &str) -> bool {
 
 fn disk_in_use(disk: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .open(disk)
-        .is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
+    OpenOptions::new().read(true).share_mode(0).open(disk).is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
 /// Moves the disk of the single store agent-dev-container used before slots into
@@ -446,7 +443,10 @@ fn adopt_unslotted_disk(root: &Path, slot: &Store) {
     if !old.exists() || disk_in_use(&old) {
         return;
     }
-    if slot.disk().exists() || std::fs::create_dir_all(&slot.dir).is_err() || std::fs::rename(&old, slot.disk()).is_err() {
+    if slot.disk().exists()
+        || std::fs::create_dir_all(&slot.dir).is_err()
+        || std::fs::rename(&old, slot.disk()).is_err()
+    {
         let _ = std::fs::remove_file(&old);
     }
 }

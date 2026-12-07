@@ -15,7 +15,8 @@ pub const CLAUDE: Supported = Supported {
 };
 
 /// `claude` subcommands, which don't take a system prompt.
-const SUBCOMMANDS: [&str; 8] = ["mcp", "config", "update", "doctor", "install", "setup-token", "plugin", "migrate-installer"];
+const SUBCOMMANDS: [&str; 8] =
+    ["mcp", "config", "update", "doctor", "install", "setup-token", "plugin", "migrate-installer"];
 
 fn add_hint(hint: String, args: Vec<String>) -> Vec<String> {
     if args.first().is_some_and(|a| SUBCOMMANDS.contains(&a.as_str())) {
@@ -62,7 +63,8 @@ const DATA: &[&str] = &[
 
 /// What Claude Code on Windows runs or follows in `.claude`, created when missing so that the
 /// container can't add it (see [`HostConfig::writable_only`]).
-const SETTINGS: &[&str] = &["settings.json", "CLAUDE.md", "agents/", "commands/", "skills/", "output-styles/", "plugins/"];
+const SETTINGS: &[&str] =
+    &["settings.json", "CLAUDE.md", "agents/", "commands/", "skills/", "output-styles/", "plugins/"];
 
 const SETTINGS_ADVICE: &str = "Claude Code on Windows reads its settings, hooks, plugins and instructions there, \
                                so if you didn't make this change on Windows during the session, review it.";
@@ -78,17 +80,22 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
         Some(dir) => {
             log(&format!("Using the Claude Code config in {} (CLAUDE_CONFIG_DIR)", Path::new(&dir).display()));
             sandbox.config(
-                HostConfig::dir(dir)
-                    .env("CLAUDE_CONFIG_DIR")
-                    .writable_only(DATA, SETTINGS, SETTINGS_ADVICE)
-                    .watch(".claude.json", mcp_servers, MCP_ADVICE),
+                HostConfig::dir(dir).env("CLAUDE_CONFIG_DIR").writable_only(DATA, SETTINGS, SETTINGS_ADVICE).watch(
+                    ".claude.json",
+                    mcp_servers,
+                    MCP_ADVICE,
+                ),
             )
         }
         None => {
             let home = HostConfig::home_dir(".claude").writable_only(DATA, SETTINGS, SETTINGS_ADVICE);
             match home.host_path() {
-                Ok(path) if path.exists() => log(&format!("Using the Windows Claude Code config in {}", path.display())),
-                Ok(path) => log(&format!("No Claude Code config yet; setup in the container is saved to {}", path.display())),
+                Ok(path) if path.exists() => {
+                    log(&format!("Using the Windows Claude Code config in {}", path.display()))
+                }
+                Ok(path) => {
+                    log(&format!("No Claude Code config yet; setup in the container is saved to {}", path.display()))
+                }
                 Err(_) => {}
             }
             sandbox.config(home).config(HostConfig::home_file(".claude.json", "{}").watch("", mcp_servers, MCP_ADVICE))
@@ -99,7 +106,8 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
 /// The MCP server settings in `.claude.json` that Claude Code on Windows uses. Projects keyed
 /// by a container path (`/mnt/c/…`) are left out: only runs in a container use them.
 fn mcp_servers(file: &Path) -> Snapshot {
-    const KEYS: [&str; 4] = ["mcpServers", "enabledMcpjsonServers", "enableAllProjectMcpServers", "hasTrustDialogAccepted"];
+    const KEYS: [&str; 4] =
+        ["mcpServers", "enabledMcpjsonServers", "enableAllProjectMcpServers", "hasTrustDialogAccepted"];
     let Ok(json) = std::fs::read(file) else { return Snapshot::new() };
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(&json) else {
         return Snapshot::from([("(its contents)".to_string(), "not valid JSON".to_string())]);

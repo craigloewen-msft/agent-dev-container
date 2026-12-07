@@ -22,11 +22,12 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2"
 
-# Temporary: named volume support (WslcConfig::named_volumes) is on MXC branch
-# user/crloewen/wslc-named-volumes, on top of the rev above. Remove this and bump the rev once
-# it's merged.
+# Temporary: named volume support (WslcConfig::named_volumes) is one commit on top of the rev
+# above, on branch user/crloewen/wslc-named-volumes. Remove this and bump the rev once it's
+# merged into microsoft/mxc. To build against a local MXC checkout instead, override it in
+# .cargo/config.toml with `[patch."https://github.com/microsoft/mxc"] mxc-sdk = { path = "..." }`.
 [patch."https://github.com/microsoft/mxc"]
-mxc-sdk = { path = "../../mxc/src/mxc-sdk" }
+mxc-sdk = { git = "https://github.com/craigloewen-msft/mxc", rev = "369545666cc0330888009d31fd0f9181c759304a" }
 
 [profile.release]
 lto = "thin"

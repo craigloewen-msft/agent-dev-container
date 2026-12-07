@@ -230,9 +230,8 @@ pub(crate) fn is_within(outer: &Path, inner: &Path) -> bool {
 fn contains(outer: &str, inner: &str) -> bool {
     let fold = wsl_path(outer).is_none() && wsl_path(inner).is_none();
     let mut inner = components(inner);
-    components(outer).all(|o| {
-        inner.next().is_some_and(|i| if fold { o.to_lowercase() == i.to_lowercase() } else { o == i })
-    })
+    components(outer)
+        .all(|o| inner.next().is_some_and(|i| if fold { o.to_lowercase() == i.to_lowercase() } else { o == i }))
 }
 
 fn same_path(a: &str, b: &str) -> bool {

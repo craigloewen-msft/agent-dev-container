@@ -174,7 +174,11 @@ impl DevContainerConfig {
                 Value::String(version) => BTreeMap::from([("version".to_string(), version.clone())]),
                 _ => BTreeMap::new(),
             };
-            out.push(FeatureRequest { reference: reference.clone(), source: FeatureSource::parse(reference)?, options });
+            out.push(FeatureRequest {
+                reference: reference.clone(),
+                source: FeatureSource::parse(reference)?,
+                options,
+            });
         }
         Ok(out)
     }
@@ -204,7 +208,8 @@ impl Feature {
             .options
             .iter()
             .filter_map(|(name, option)| {
-                let value = request.options.get(name).cloned().or_else(|| option.default.as_ref().map(option_string))?;
+                let value =
+                    request.options.get(name).cloned().or_else(|| option.default.as_ref().map(option_string))?;
                 Some((option_env_name(name), value))
             })
             .collect();

@@ -119,7 +119,9 @@ impl Config {
         if spec.initialize_command.is_some() {
             warn("initializeCommand is not run (agent-dev-container never runs definition commands on Windows)".into());
         }
-        if let Some(folder) = spec.workspace_folder.as_deref().filter(|f| f.trim_end_matches('/') != container_workspace) {
+        if let Some(folder) =
+            spec.workspace_folder.as_deref().filter(|f| f.trim_end_matches('/') != container_workspace)
+        {
             warn(format!("workspaceFolder {folder} is ignored: the workspace is always at {container_workspace}"));
         }
         let mut shares = Vec::new();

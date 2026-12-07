@@ -177,9 +177,8 @@ pub(crate) struct Prepared {
 /// another process created meanwhile).
 fn create_file(path: &Path, initial: &[u8]) -> Result<()> {
     match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(mut file) => {
-            std::io::Write::write_all(&mut file, initial).map_err(|e| Error::io(format!("writing {}", path.display()), e))
-        }
+        Ok(mut file) => std::io::Write::write_all(&mut file, initial)
+            .map_err(|e| Error::io(format!("writing {}", path.display()), e)),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(Error::io(format!("creating {}", path.display()), e)),
     }
