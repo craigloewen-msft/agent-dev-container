@@ -60,28 +60,28 @@ Known issues:
 Claude Code comes from the definition, like any other tool: the
 [template](../../crates/agent-dev-container/src/supported/claude.devcontainer.json) is the
 `mcr.microsoft.com/devcontainers/base:ubuntu` image, as user `vscode`, with the
-[`claude-code` feature](https://github.com/craigloewen-msft/devcontainer-features/tree/main/src/claude-code),
+[`claude-code` feature](https://github.com/craigloewen-msft/devcontainer-claude-code/tree/main/src/claude-code),
 which installs `@anthropic-ai/claude-code` with npm (and Node 22 if the image has none).
 Any image works if Claude Code ends up on `PATH`; the feature also works on Alpine and on
 images that already have Node 22 or later.
 
 * It's installed for `remoteUser`, so Claude's own updater (and `claude update`) works in
   the container, but an update lasts only until claude exits.
-* npm uses the feature's `registry` option, by default the corporate proxy
-  `https://packagefeedproxy.microsoft.io/npm/`. It can lag a few releases behind npmjs.
-* Each run starts from the cached image, with the version from when the image was built. The image is rebuilt when the base image or the feature
-  changes (`--rebuild` checks for both).
-* Pin a version with the feature's options:
+* Each run starts from the cached image, with the version from when the image was built.
+  The image is rebuilt when the base image or the feature changes (`--rebuild` checks for
+  both).
+* Pin a version, or use another npm registry (e.g. where `registry.npmjs.org` is blocked),
+  with the feature's options:
 
 ```jsonc
 "features": {
-  "ghcr.io/craigloewen-msft/devcontainer-features/claude-code:1": { "version": "2.1.311" }
+  "ghcr.io/craigloewen-msft/devcontainer-claude-code/claude-code:1": { "version": "2.1.311" }
 }
 ```
 
 | Option | Default | |
 |---|---|---|
 | `version` | `latest` | `latest`, `stable` or a version |
-| `registry` | the proxy above | npm registry |
+| `registry` | `https://registry.npmjs.org/` | npm registry |
 | `nodeVersion` | `22` | Node major version installed when the image has no Node |
 | `nodeMirror` | `https://nodejs.org/dist` | Where that Node comes from |

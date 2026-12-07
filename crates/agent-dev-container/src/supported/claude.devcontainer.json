@@ -11,9 +11,10 @@
   "name": "Claude Code",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
   "features": {
-    // Claude Code, installed with npm for remoteUser so it updates itself; options:
-    // https://github.com/craigloewen-msft/devcontainer-features/tree/main/src/claude-code
-    "ghcr.io/craigloewen-msft/devcontainer-features/claude-code:1": {}
+    // Claude Code, installed with npm for remoteUser so it updates itself; options (e.g.
+    // "version", or "registry" if registry.npmjs.org is blocked):
+    // https://github.com/craigloewen-msft/devcontainer-claude-code/tree/main/src/claude-code
+    "ghcr.io/craigloewen-msft/devcontainer-claude-code/claude-code:1": {}
   },
   "remoteUser": "vscode"
 }
