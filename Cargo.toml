@@ -2,21 +2,21 @@
 resolver = "2"
 members = [
     "crates/devcontainer-spec",
-    "crates/agency-dev-container",
-    "crates/agency-dev-container-protocol",
-    "crates/agency-dev-container-pty-shim",
+    "crates/agent-dev-container",
+    "crates/agent-dev-container-protocol",
+    "crates/agent-dev-container-pty-shim",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/craigloewen-msft/hannibal"
+repository = "https://github.com/craigloewen-msft/agent-dev-container"
 rust-version = "1.93"
 
 [workspace.dependencies]
 devcontainer-spec = { path = "crates/devcontainer-spec", version = "0.1.0" }
-agency-dev-container-protocol = { path = "crates/agency-dev-container-protocol", version = "0.1.0" }
+agent-dev-container-protocol = { path = "crates/agent-dev-container-protocol", version = "0.1.0" }
 mxc-sdk = { git = "https://github.com/microsoft/mxc", rev = "2fe492585ec60c0606ecd6fdcf84ecccb623fa72", features = ["wslc"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

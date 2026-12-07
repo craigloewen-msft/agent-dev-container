@@ -1,9 +1,9 @@
 # Claude Code
 
-`agency-dev-container claude [options] [-- claude args]` runs
+`agent-dev-container claude [options] [-- claude args]` runs
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) in the folder's
 [temporary dev container](../devcontainers.md). `--shell` runs `bash` instead.
-`--attach` opens a shell in the container a running `agency-dev-container claude` uses
+`--attach` opens a shell in the container a running `agent-dev-container claude` uses
 for the folder ([Attaching](../devcontainers.md#attaching)).
 
 * When it starts a session, claude gets `--append-system-prompt` telling it about its dev
@@ -25,7 +25,7 @@ Windows or in any container, and every run, every agent and Claude on Windows us
   copied, merged or locked. A change on either side is visible on the other right away.
 * Only what Claude writes as it runs is **writable**: `.claude.json`, credentials, history,
   sessions, projects, caches, its sign-in refresh locks and similar (`DATA` in
-  [`claude.rs`](../../crates/agency-dev-container/src/supported/claude.rs)). Every other
+  [`claude.rs`](../../crates/agent-dev-container/src/supported/claude.rs)). Every other
   entry in `.claude`, such as `settings.json`, `CLAUDE.md`, agents, commands, plugins and
   skills, is **read-only**: Claude on Windows runs or follows them (hooks, status line, MCP
   servers, plugins). Those that are missing are created at start (`SETTINGS`), so the
@@ -58,7 +58,7 @@ Known issues:
 ## Updates
 
 Claude Code comes from the definition, like any other tool: the
-[template](../../crates/agency-dev-container/src/supported/claude.devcontainer.json) is the
+[template](../../crates/agent-dev-container/src/supported/claude.devcontainer.json) is the
 `mcr.microsoft.com/devcontainers/base:ubuntu` image, as user `vscode`, with the
 [`claude-code` feature](https://github.com/craigloewen-msft/devcontainer-features/tree/main/src/claude-code),
 which installs `@anthropic-ai/claude-code` with npm (and Node 22 if the image has none).

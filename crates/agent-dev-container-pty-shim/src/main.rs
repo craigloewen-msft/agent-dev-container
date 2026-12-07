@@ -1,0 +1,260 @@
+//! `agent-dev-container-pty-shim`: runs a command on a pseudo-terminal inside a container.
+//!
+//! ```text
+//! agent-dev-container-pty-shim [--cols N] [--rows N] [--term TERM] -- <command> [args...]
+//! ```
+//!
+//! stdin carries [`agent_dev_container_protocol`] frames (keystrokes, resizes, end of input); if it
+//! closes without an EOF frame the host is gone and the session is hung up. stdout is the
+//! raw terminal output, and the exit code is the command's (`128 + signal` if it was killed).
+//! Diagnostics go to stderr.
+
+#[cfg(target_os = "linux")]
+fn main() {
+    std::process::exit(linux::run());
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("agent-dev-container-pty-shim only runs on Linux (inside the container)");
+    std::process::exit(127);
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use agent_dev_container_protocol::{read_frame, Frame};
+    use std::ffi::OsString;
+    use std::fs::File;
+    use std::io::{self, Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Command, ExitStatus, Stdio};
+
+    const USAGE: &str =
+        "usage: agent-dev-container-pty-shim [--cols N] [--rows N] [--term TERM] -- <command> [args...]";
+
+    struct Args {
+        cols: u16,
+        rows: u16,
+        term: String,
+        command: Vec<OsString>,
+    }
+
+    fn parse_args() -> Result<Args, String> {
+        let mut args = Args { cols: 80, rows: 24, term: "xterm-256color".into(), command: Vec::new() };
+        let mut it = std::env::args_os().skip(1);
+        while let Some(a) = it.next() {
+            let flag = a.to_string_lossy().into_owned();
+            let mut value = || {
+                it.next()
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .ok_or_else(|| format!("{flag} needs a value"))
+            };
+            match flag.as_str() {
+                "--cols" => args.cols = value()?.parse().map_err(|_| "bad --cols")?,
+                "--rows" => args.rows = value()?.parse().map_err(|_| "bad --rows")?,
+                "--term" => args.term = value()?,
+                "--" => {
+                    args.command = it.collect();
+                    break;
+                }
+                other => return Err(format!("unexpected argument {other:?}")),
+            }
+        }
+        if args.command.is_empty() {
+            return Err("missing command".into());
+        }
+        Ok(args)
+    }
+
+    pub fn run() -> i32 {
+        let args = match parse_args() {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("agent-dev-container-pty-shim: {e}\n{USAGE}");
+                return 2;
+            }
+        };
+        match run_with(args) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("agent-dev-container-pty-shim: {e}");
+                1
+            }
+        }
+    }
+
+    fn run_with(args: Args) -> io::Result<i32> {
+        let (master, slave) = open_pty(args.cols, args.rows)?;
+
+        let mut cmd = Command::new(&args.command[0]);
+        cmd.args(&args.command[1..])
+            .env("TERM", &args.term)
+            .stdin(Stdio::from(slave.try_clone()?))
+            .stdout(Stdio::from(slave.try_clone()?))
+            .stderr(Stdio::from(slave));
+        if std::env::var_os("COLORTERM").is_none() {
+            cmd.env("COLORTERM", "truecolor");
+        }
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("agent-dev-container-pty-shim: cannot start {:?}: {e}", args.command[0]);
+                return Ok(if e.kind() == io::ErrorKind::NotFound { 127 } else { 126 });
+            }
+        };
+        // Close our copies of the slave so reads on the master report EIO once the
+        // command's side of the terminal is gone.
+        drop(cmd);
+        let session = child.id() as libc::pid_t;
+
+        let input_master = File::from(master.try_clone()?);
+        std::thread::spawn(move || input_loop(input_master, session));
+
+        let master_fd = master.as_raw_fd();
+        let mut master = File::from(master);
+        let mut out = io::stdout().lock();
+        let mut buf = vec![0u8; 32 * 1024];
+        let mut exited: Option<ExitStatus> = None;
+        loop {
+            if exited.is_none() {
+                exited = child.try_wait()?;
+            }
+            // Once the command has exited, keep draining until the terminal goes quiet.
+            let timeout_ms = if exited.is_some() { 50 } else { 100 };
+            match poll_readable(master_fd, timeout_ms)? {
+                false if exited.is_some() => break,
+                false => continue,
+                true => {}
+            }
+            match master.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if out.write_all(&buf[..n]).and_then(|_| out.flush()).is_err() {
+                        hang_up(session);
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                Err(e) => return Err(e),
+            }
+        }
+
+        let status = match exited {
+            Some(s) => s,
+            None => child.wait()?,
+        };
+        Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+    }
+
+    fn input_loop(mut master: File, session: libc::pid_t) {
+        let mut stdin = io::stdin().lock();
+        loop {
+            match read_frame(&mut stdin) {
+                Ok(Some(Frame::Data(bytes))) => {
+                    if master.write_all(&bytes).is_err() {
+                        return;
+                    }
+                }
+                Ok(Some(Frame::Resize { cols, rows })) => {
+                    // The kernel delivers SIGWINCH to the terminal's foreground job.
+                    let _ = set_size(master.as_raw_fd(), cols, rows);
+                }
+                Ok(Some(Frame::Eof)) => {
+                    // "No more input", like ^D typed at a terminal, not a hangup: the
+                    // program still gets to process what was already sent.
+                    let _ = master.write_all(&[eof_char(master.as_raw_fd())]);
+                    return;
+                }
+                Ok(None) => {
+                    hang_up(session);
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("agent-dev-container-pty-shim: bad input stream: {e}");
+                    hang_up(session);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn eof_char(fd: libc::c_int) -> u8 {
+        // SAFETY: tcgetattr fills a plain-old-data struct.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(fd, &mut t) == 0 && t.c_cc[libc::VEOF] != 0 {
+                t.c_cc[libc::VEOF]
+            } else {
+                0x04
+            }
+        }
+    }
+
+    fn hang_up(session: libc::pid_t) {
+        // SAFETY: plain syscalls on the child's process group.
+        unsafe {
+            libc::kill(-session, libc::SIGHUP);
+            libc::kill(-session, libc::SIGCONT);
+        }
+    }
+
+    fn winsize(cols: u16, rows: u16) -> libc::winsize {
+        libc::winsize { ws_row: rows.max(1), ws_col: cols.max(1), ws_xpixel: 0, ws_ypixel: 0 }
+    }
+
+    fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
+        let (mut master, mut slave) = (-1, -1);
+        let ws = winsize(cols, rows);
+        // SAFETY: valid out-pointers; name/termios are optional and passed as null.
+        let rc = unsafe {
+            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), &ws)
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openpty succeeded, so both fds are open and owned by us.
+        let fds = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        set_cloexec(fds.0.as_raw_fd())?;
+        set_cloexec(fds.1.as_raw_fd())?;
+        Ok(fds)
+    }
+
+    fn set_cloexec(fd: RawFd) -> io::Result<()> {
+        // SAFETY: fcntl on an fd we own.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn set_size(fd: RawFd, cols: u16, rows: u16) -> io::Result<()> {
+        let ws = winsize(cols, rows);
+        // SAFETY: TIOCSWINSZ reads a winsize struct.
+        if unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &ws) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn poll_readable(fd: RawFd, timeout_ms: i32) -> io::Result<bool> {
+        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd.
+        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if rc < 0 {
+            let e = io::Error::last_os_error();
+            return if e.kind() == io::ErrorKind::Interrupted { Ok(false) } else { Err(e) };
+        }
+        Ok(rc > 0)
+    }
+}

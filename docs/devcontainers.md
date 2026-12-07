@@ -1,6 +1,6 @@
 # Dev containers
 
-`agency-dev-container <agent>` runs the agent in a **temporary dev container**: a fresh
+`agent-dev-container <agent>` runs the agent in a **temporary dev container**: a fresh
 container built from the workspace's dev container definition (`devcontainer.json`, the
 format VS Code, Codespaces and the `devcontainer` CLI use), deleted when the agent exits.
 The definition is the source of truth: tools come from its image, Dockerfile and features,
@@ -12,26 +12,26 @@ and extra folders from its mounts.
 |---|---|
 | `--config <file>` | Use this definition instead of the workspace's |
 | `--rebuild` | Rebuild the image from the definition, pulling the base image and features again |
-| `--shell` | Runs `bash` instead of the agent, e.g. `agency-dev-container claude --shell -c "sudo apt-get install -y jq"` |
+| `--shell` | Runs `bash` instead of the agent, e.g. `agent-dev-container claude --shell -c "sudo apt-get install -y jq"` |
 | `--attach` | Opens a shell in the container a run of the agent is already running for this folder (see [Attaching](#attaching)) |
 
 ## Attaching
 
-`agency-dev-container claude --attach` opens a shell in the dev container another
-`agency-dev-container claude` is running for the same workspace (found like a run finds
+`agent-dev-container claude --attach` opens a shell in the dev container another
+`agent-dev-container claude` is running for the same workspace (found like a run finds
 it), instead of starting a new one. Run it in a second terminal while claude runs, e.g. to
 watch what it does or try a command in its environment.
 
 * The shell is the container user's default shell (from `/etc/passwd`; else `bash`, else
-  `sh`), with the run's environment (proxy, git and `AGENCY_DEV_CONTAINER_CONFIG`
+  `sh`), with the run's environment (proxy, git and `AGENT_DEV_CONTAINER_CONFIG`
   variables), in the current folder when it's in the workspace and in the workspace
-  otherwise. Arguments go to the shell: `agency-dev-container claude --attach -- -c "ps aux"`.
+  otherwise. Arguments go to the shell: `agent-dev-container claude --attach -- -c "ps aux"`.
 * With several runs for the workspace, it attaches to the newest. With none, it fails
   and starts nothing.
 * Exiting the shell leaves the run alone. When the run ends, its container is deleted, and
   the attached shell with it.
 * It runs `wslc --session <run's session> exec -it`, so it needs the `wslc` CLI (WSL ≥ 3.0.5).
-  Runs record themselves in `%LOCALAPPDATA%\agency-dev-container\runs\` while their
+  Runs record themselves in `%LOCALAPPDATA%\agent-dev-container\runs\` while their
   container runs.
 
 ## What a run does
@@ -49,11 +49,11 @@ watch what it does or try a command in its environment.
 4. **Build:** the approved image (or Dockerfile) plus features with `wslc build`, tagged by
    content hash. It's built straight into the MXC image store the run uses (see the notes
    below), so it's ready to start. A new store has no disk yet, so there the image is built
-   in `wslc`'s store and saved as a tar in `%LOCALAPPDATA%\agency-dev-container\images\`
+   in `wslc`'s store and saved as a tar in `%LOCALAPPDATA%\agent-dev-container\images\`
    for MXC to import.
 5. **Run:** a fresh container starts, runs the create and start commands, then the agent,
    in cwd when it's inside the workspace, otherwise in the workspace.
-   `AGENCY_DEV_CONTAINER_CONFIG` holds the definition's container path, and the agent is
+   `AGENT_DEV_CONTAINER_CONFIG` holds the definition's container path, and the agent is
    told it may edit it to get tools or folders. When the agent exits, the container is
    deleted. If the definition changed during the run, you're asked to approve it as
    above: approved, its image is built into the run's image store, which the next run
@@ -69,7 +69,7 @@ and the image build reads the Dockerfile's build context and local features, whe
 are. So the version that runs is always one you approved:
 
 * Approved versions (the definition's text and its Dockerfile's) are kept per definition
-  file in `%LOCALAPPDATA%\agency-dev-container\approved\`, which is never shared with a
+  file in `%LOCALAPPDATA%\agent-dev-container\approved\`, which is never shared with a
   container. Every run using that file shares the approval.
 * The review lists each changed property (`+` added, `-` removed, `~` changed), with
   variables as written, so environment variables show by name, never by value; then the
@@ -79,7 +79,7 @@ are. So the version that runs is always one you approved:
 * A definition you didn't write (e.g. one committed to a repository you cloned) is
   reviewed in full before its first run.
 * `--rebuild` rebuilds the approved version. To forget approvals, delete the folder.
-* If the workspace or a read-write mount contains `%LOCALAPPDATA%\agency-dev-container`,
+* If the workspace or a read-write mount contains `%LOCALAPPDATA%\agent-dev-container`,
   the agent could approve its own changes, and you're warned.
 
 ## Supported definition
@@ -150,17 +150,17 @@ need to be on Windows, such as `node_modules` in the workspace:
 * The agent's own CLI comes from the definition too, typically as a feature. It can update
   itself during a run, but the update is gone afterwards; `--rebuild` picks up the latest.
 * Runs can run at once, also in the same folder. Each uses its own MXC store in
-  `%LOCALAPPDATA%\agency-dev-container\store\`, since a store allows one live session, so
+  `%LOCALAPPDATA%\agent-dev-container\store\`, since a store allows one live session, so
   the first run alongside another builds and imports its image into a new store (see
   [Known limitations](architecture.md#known-limitations)). Each store lists the images
   built into it in `store\slot-<n>\images.txt`. The first build into a store pulls the
   definition's base image there once, by digest, so it matches `wslc`'s.
-* Images are `agency-dev-container:<hash>`, so each change to a definition builds a new one.
+* Images are `agent-dev-container:<hash>`, so each change to a definition builds a new one.
   Only each definition file's current image is kept: older ones are removed from
-  `%LOCALAPPDATA%\agency-dev-container\images\`, the `wslc` build store and MXC's store.
+  `%LOCALAPPDATA%\agent-dev-container\images\`, the `wslc` build store and MXC's store.
   A definition not used for 30 days (or deleted) loses its image too. Images less than an
   hour old are never removed. Removing images doesn't shrink a store's disk, so a store is
   deleted before a run once it passes 20 GB, and that run builds and imports its image
   again.
-  Features are cached in `%LOCALAPPDATA%\agency-dev-container\features\`.
+  Features are cached in `%LOCALAPPDATA%\agent-dev-container\features\`.
 * `WSLC_SESSION` picks the wslc session builds run in.

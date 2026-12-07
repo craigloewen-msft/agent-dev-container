@@ -3,10 +3,10 @@
 version = 4
 
 [[package]]
-name = "agency-dev-container"
+name = "agent-dev-container"
 version = "0.1.0"
 dependencies = [
- "agency-dev-container-protocol",
+ "agent-dev-container-protocol",
  "anstream",
  "anyhow",
  "clap",
@@ -22,14 +22,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "agency-dev-container-protocol"
+name = "agent-dev-container-protocol"
 version = "0.1.0"
 
 [[package]]
-name = "agency-dev-container-pty-shim"
+name = "agent-dev-container-pty-shim"
 version = "0.1.0"
 dependencies = [
- "agency-dev-container-protocol",
+ "agent-dev-container-protocol",
  "libc",
 ]
 

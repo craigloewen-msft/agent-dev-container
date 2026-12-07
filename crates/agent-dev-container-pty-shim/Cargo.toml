@@ -1,0 +1,14 @@
+[package]
+name = "agent-dev-container-pty-shim"
+description = "Runs a command on a pseudo-terminal inside a container, driven by agent-dev-container frames on stdin."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agent-dev-container-protocol.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

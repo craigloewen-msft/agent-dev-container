@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# agent-dev-container, run from inside a WSL distro.
+#
+# agent-dev-container is a Windows program (it runs containers through MXC's WSLC backend),
+# so this launcher runs agent-dev-container.exe through WSL interop, in the current folder.
+# Folders in this distro are shared with the container over NFS, served from here by
+# WSLc-remote (`wslc _serve`); this launcher tells the .exe where WSLc-remote is and which
+# user to serve folders as. Installed by scripts/install-wsl.sh, which records the .exe's
+# location in ~/.config/agent-dev-container/wsl.conf.
+set -euo pipefail
+
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/agent-dev-container/wsl.conf"
+if [[ -f "$conf" ]]; then
+  # shellcheck source=/dev/null
+  . "$conf"
+fi
+
+exe="${AGENT_DEV_CONTAINER_EXE:-}"
+if [[ -z "$exe" || ! -f "$exe" ]]; then
+  echo "agent-dev-container: agent-dev-container.exe not found${exe:+ at $exe}." \
+    "Install it on Windows, then re-run the WSL installer or set AGENT_DEV_CONTAINER_EXE." >&2
+  exit 127
+fi
+
+export AGENT_DEV_CONTAINER_WSLC="${AGENT_DEV_CONTAINER_WSLC:-$HOME/.local/bin/wslc}"
+AGENT_DEV_CONTAINER_WSL_USER="$(id -un)"
+export AGENT_DEV_CONTAINER_WSL_USER
+# Pass both to the Windows process as they are.
+export WSLENV="AGENT_DEV_CONTAINER_WSLC:AGENT_DEV_CONTAINER_WSL_USER${WSLENV:+:$WSLENV}"
+
+# --config takes a file path, which the .exe needs in Windows form. Arguments after `--`
+# are the agent's and are passed as they are.
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --config=*) args+=("--config=$(wslpath -aw "${1#--config=}")") ;;
+    --config)
+      args+=("$1")
+      if [[ $# -gt 1 ]]; then shift; args+=("$(wslpath -aw "$1")"); fi
+      ;;
+    --) args+=("$@"); break ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+
+exec "$exe" "${args[@]}"

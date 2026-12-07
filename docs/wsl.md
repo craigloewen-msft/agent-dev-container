@@ -1,11 +1,11 @@
 # Running from WSL
 
-`agency-dev-container` also runs from inside a WSL distro, on folders in the distro
+`agent-dev-container` also runs from inside a WSL distro, on folders in the distro
 (`~/src/my-project`) as well as Windows folders (`/mnt/c/...`):
 
 ```bash
 cd ~/src/my-project
-agency-dev-container claude          # same options as on Windows
+agent-dev-container claude          # same options as on Windows
 ```
 
 The container sees distro folders **at the same path** (`/home/me/src/my-project`), owned
@@ -13,25 +13,25 @@ by you, with Linux semantics (case-sensitive names, permissions, symlinks).
 
 ## Installing
 
-1. Install `agency-dev-container.exe` on Windows (see [Installing](../README.md#installing)).
+1. Install `agent-dev-container.exe` on Windows (see [Installing](../README.md#installing)).
 2. In the distro:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/craigloewen-msft/hannibal/main/scripts/install-wsl.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/craigloewen-msft/agent-dev-container/main/scripts/install-wsl.sh | bash
    # or, from a clone (Windows or distro side):
    bash scripts/install-wsl.sh
    ```
 
 The installer:
 
-* finds `agency-dev-container.exe` at `$AGENCY_DEV_CONTAINER_EXE`, else on the Windows
+* finds `agent-dev-container.exe` at `$AGENT_DEV_CONTAINER_EXE`, else on the Windows
   `PATH`, else in `%USERPROFILE%\.cargo\bin`;
 * installs [WSLc-remote](https://github.com/craigloewen-msft/WSLc-remote) (`wslc`), from this
   repo's [`third_party/wslc-remote`](../third_party/wslc-remote) at the same ref, and the
   NFS server it needs, `wslc-remote-unfsd` (UNFS3 built from source with WSLc-remote's
   patches; stock `unfsd` builds empty files that are opened to append);
-* installs the `agency-dev-container` launcher in `~/.local/bin` and records the `.exe`'s
-  location in `~/.config/agency-dev-container/wsl.conf`;
+* installs the `agent-dev-container` launcher in `~/.local/bin` and records the `.exe`'s
+  location in `~/.config/agent-dev-container/wsl.conf`;
 * runs `wslc _check`, which checks that containers can reach the distro.
 
 Options: `--ref REF` (git ref to install from, default `main`), `--dir DIR` (default
@@ -45,7 +45,7 @@ Requirements: WSL ≥ 3.0.5, interop enabled in the distro, and WSL's localhost 
 ```
 distro                               Windows                              container VM
 ──────                               ───────                              ────────────
-agency-dev-container (launcher) ───► agency-dev-container.exe
+agent-dev-container (launcher) ───► agent-dev-container.exe
                                        cwd \\wsl.localhost\<distro>\...
 wslc _serve <folder> --json   ◄────── asks the distro to serve its folders
   unfsd on 127.0.0.1:<port>            once MXC starts the container, mounts ─► NFS mount at the
@@ -53,20 +53,20 @@ wslc _serve <folder> --json   ◄────── asks the distro to serve its
         └──────────────────── localhost forwarding ──────────────────────────┘
 ```
 
-* **The launcher** runs `agency-dev-container.exe` through interop, so the run starts in
+* **The launcher** runs `agent-dev-container.exe` through interop, so the run starts in
   `\\wsl.localhost\<distro>\<folder>`. It passes where WSLc-remote is and your distro
-  user (`AGENCY_DEV_CONTAINER_WSLC`, `AGENCY_DEV_CONTAINER_WSL_USER`, through `WSLENV`) and
+  user (`AGENT_DEV_CONTAINER_WSLC`, `AGENT_DEV_CONTAINER_WSL_USER`, through `WSLENV`) and
   turns `--config` paths into Windows paths. Everything else is passed as it is.
 * **Distro folders** (the workspace, definition mounts, the definition's own folder) can't
   be shared over virtiofs like Windows folders. Instead, each is served from the distro by
   `wslc _serve`: a userspace NFS server on the distro's `127.0.0.1`, as your user.
   Read-only shares are exported read-only.
-* **The mounts** are made by `agency-dev-container.exe` itself, not MXC (MXC only shares
+* **The mounts** are made by `agent-dev-container.exe` itself, not MXC (MXC only shares
   Windows folders). The run's command first waits for its mounts. Once MXC has started the
   container, `wslc.exe --session <session> system session run` (root in the container's
   VM) finds the container's process by a token in that command, then `nsenter`s its mount
   namespace and mounts each folder. MXC names a run's session after its container, and
-  `agency-dev-container` gives each run a generated `container_name`. If a mount fails, the run is stopped.
+  `agent-dev-container` gives each run a generated `container_name`. If a mount fails, the run is stopped.
 * While a run uses a distro, a process in it keeps the distro running, so WSL doesn't stop
   it (and its servers) when started from Windows.
 * Servers are reused across runs and restarted if the distro was. `wslc _served` lists
@@ -85,7 +85,7 @@ is a folder in the same distro, and the target must be the same path:
 
 ## Limitations
 
-* `agency-dev-container.exe` must be installed on Windows. The distro side is only the
+* `agent-dev-container.exe` must be installed on Windows. The distro side is only the
   launcher and WSLc-remote.
 * **Linux paths in the agent's arguments aren't shared or translated** (only Windows paths
   are, see [folder-access.md](folder-access.md)). Add the folder as a mount in the definition.
