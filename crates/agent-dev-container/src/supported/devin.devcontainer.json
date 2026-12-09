@@ -1,0 +1,19 @@
+// The dev container of this folder's Devin agent (created by `agent-dev-container devin`).
+// It's a standard devcontainer.json (https://containers.dev): VS Code, Codespaces and the
+// devcontainer CLI can use it too. Edit it to change the agent's environment:
+//   - tools: add features (https://containers.dev/features), a postCreateCommand, or
+//     replace "image" with "build": { "dockerfile": "Dockerfile" };
+//   - folders: add bind mounts, e.g.
+//       "mounts": [ "source=D:\\data,target=/mnt/d/data,type=bind" ]
+//     (the target must be the folder's WSL path).
+// agent-dev-container shows the changes and asks you to approve them on its next start.
+{
+  "name": "Devin",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    // Devin CLI, installed system-wide from Cognition's release manifest; options (e.g.
+    // "version"): https://github.com/craigloewen-msft/devcontainer-devin/tree/main/src/devin
+    "ghcr.io/craigloewen-msft/devcontainer-devin/devin:1": {}
+  },
+  "remoteUser": "vscode"
+}

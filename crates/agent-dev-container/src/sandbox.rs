@@ -71,6 +71,10 @@ pub struct Sandbox {
     configs: Vec<HostConfig>,
     image_env: Vec<(String, String)>,
     setup: String,
+    /// `($HOME-relative path, contents)` of files written when the container starts.
+    home_files: Vec<(String, String)>,
+    /// Hosts the container can reach besides [`ALLOWED_HOSTS`].
+    hosts: Vec<&'static str>,
     messages: Option<Messages>,
     start_message: Option<String>,
     /// The workspace and agent the run is recorded for, for `--attach`.
@@ -209,6 +213,8 @@ impl Sandbox {
             configs: Vec::new(),
             image_env: Vec::new(),
             setup: String::new(),
+            home_files: Vec::new(),
+            hosts: Vec::new(),
             messages: None,
             start_message: None,
             attachable: None,
@@ -334,6 +340,20 @@ impl Sandbox {
         self
     }
 
+    /// Writes `contents` to `$HOME/<rel>` in the container when it starts (after the config
+    /// links, so not under one of them: that would write it on Windows), e.g. instructions
+    /// for an agent that reads them from a file.
+    pub fn home_file(mut self, rel: impl Into<String>, contents: impl Into<String>) -> Self {
+        self.home_files.push((rel.into(), contents.into()));
+        self
+    }
+
+    /// Also lets the container reach `hosts` (on port 443), resolved like [`ALLOWED_HOSTS`].
+    pub fn allow_hosts(mut self, hosts: &[&'static str]) -> Self {
+        self.hosts.extend_from_slice(hosts);
+        self
+    }
+
     /// Sets environment variable `key` in the container, over the image's `ENV` and
     /// agent-dev-container's own variables. Host environment variables are never passed through.
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
@@ -448,8 +468,8 @@ impl Sandbox {
             links.extend(prepared.links);
             checks.extend(prepared.checks);
         }
-        if !self.configs.is_empty() || !self.setup.is_empty() {
-            command = prelude(&links) + &self.setup + &command;
+        if !self.configs.is_empty() || !self.setup.is_empty() || !self.home_files.is_empty() {
+            command = prelude(&links, &self.home_files)? + &self.setup + &command;
         }
         let shared = !mounts.is_empty();
         mounts.add(paths::host_path(&shim::dir())?, Access::ReadOnly);
@@ -556,7 +576,7 @@ impl Sandbox {
             egress: Some(NetworkEgressPolicy {
                 default: Some(NetworkAction::Deny),
                 allow: Some(vec![NetworkRulePolicy {
-                    to: Some(allowed_egress().into_iter().map(NetworkPeerPolicy::new).collect()),
+                    to: Some(allowed_egress(&self.hosts).into_iter().map(NetworkPeerPolicy::new).collect()),
                     ports: Some(vec![NetworkPortPolicy {
                         protocol: Some(NetworkProtocol::Tcp),
                         port: Some(443),
@@ -591,13 +611,14 @@ impl Sandbox {
 }
 
 /// The IPv4 destinations the container can reach: [`ALLOWED_RANGES`], and the public
-/// addresses [`ALLOWED_HOSTS`] resolve to on Windows now (looked up in parallel; a host that
-/// doesn't resolve is left out).
-fn allowed_egress() -> Vec<String> {
+/// addresses [`ALLOWED_HOSTS`] and `extra` hosts resolve to on Windows now (looked up in
+/// parallel; a host that doesn't resolve is left out).
+fn allowed_egress(extra: &[&'static str]) -> Vec<String> {
     let mut cidrs: Vec<String> = ALLOWED_RANGES.iter().map(|&cidr| cidr.to_string()).collect();
     let resolved: Vec<Ipv4Addr> = std::thread::scope(|scope| {
         let lookups: Vec<_> = ALLOWED_HOSTS
             .iter()
+            .chain(extra)
             .map(|&host| {
                 scope.spawn(move || (host, 443).to_socket_addrs().map(Iterator::collect::<Vec<_>>).unwrap_or_default())
             })
@@ -633,8 +654,8 @@ fn allowed_egress() -> Vec<String> {
 
 /// Shell code run before the command when configs or setup are used. MXC replaces the
 /// image's environment once any variable is set, so `HOME` (from `/etc/passwd`) and `PATH`
-/// get defaults; then config links are made in `$HOME`.
-fn prelude(links: &[(String, String)]) -> String {
+/// get defaults; then config links are made in `$HOME`, and `files` written there.
+fn prelude(links: &[(String, String)], files: &[(String, String)]) -> Result<String> {
     let mut prelude = String::from(
         "[ -n \"$HOME\" ] || HOME=$(awk -F: -v u=\"$(id -u)\" '$3==u{print $6;exit}' /etc/passwd 2>/dev/null); \
          export HOME=\"${HOME:-/}\"; \
@@ -643,5 +664,8 @@ fn prelude(links: &[(String, String)]) -> String {
     for (rel, target) in links {
         prelude += &crate::config::link_command(rel, target);
     }
-    prelude
+    for (rel, contents) in files {
+        prelude += &crate::config::write_command(rel, contents)?;
+    }
+    Ok(prelude)
 }

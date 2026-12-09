@@ -20,7 +20,7 @@
 //! opens a shell in the container another run is running for the folder ([`attach`]).
 //!
 //! [`Sandbox`] runs a container through `mxc_sdk`'s WSLC backend with network access only to
-//! a hard-coded allowlist (Anthropic, GitHub and npm),
+//! a hard-coded allowlist (GitHub, npm, and each agent's own hosts, e.g. Anthropic's),
 //! sharing only the workspace, the definition's mounts and paths in the arguments, at their
 //! WSL location ([`paths::container_path`]: `C:\src\app` → `/mnt/c/src/app`). WSLC has no
 //! TTY yet, so [`Sandbox::run_interactive`] starts the agent under `agent-dev-container-pty-shim`, a
@@ -170,8 +170,13 @@ fn run(agent: &'static Supported, args: RunArgs) -> anyhow::Result<i32> {
 
 /// Runs `agent` (or `bash`) in `session`'s container, with the user's config for it.
 fn run_in(agent: &Supported, session: &Session, cwd: &Path, shell: bool, args: Vec<String>) -> anyhow::Result<i32> {
-    let sandbox = (agent.share_config)(session.sandbox(cwd)?);
-    let (program, args) = if shell { ("bash", args) } else { (agent.program, (agent.add_hint)(hint(session)?, args)) };
+    let sandbox = (agent.share_config)(session.sandbox(cwd)?).allow_hosts(agent.hosts);
+    let (sandbox, program, args) = if shell {
+        (sandbox, "bash", args)
+    } else {
+        let (sandbox, args) = (agent.add_hint)(hint(session)?, sandbox, args);
+        (sandbox, agent.program, args)
+    };
     let argv: Vec<String> = std::iter::once(program.to_string()).chain(args).collect();
     let code = sandbox.run_interactive(&argv)?;
     let exited = format!("{program} exited with code {code}");

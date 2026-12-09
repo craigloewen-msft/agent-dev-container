@@ -56,9 +56,17 @@ impl HostConfig {
     }
 
     /// Host folder `path`, not linked into `$HOME`: name it in the environment with
-    /// [`env`](Self::env).
+    /// [`env`](Self::env), or link it with [`link`](Self::link).
     pub fn dir(path: impl Into<PathBuf>) -> Self {
         Self::new(HostPath::Path(path.into()))
+    }
+
+    /// Also links `$HOME/<rel>` in the container to it (unless the image has a real file or
+    /// folder there). A folder can be linked at several places, e.g. where a tool on Linux
+    /// keeps the config and data that it keeps in one folder on Windows.
+    pub fn link(mut self, rel: impl Into<String>) -> Self {
+        self.links.push(rel.into());
+        self
     }
 
     fn new(host: HostPath) -> Self {
@@ -78,9 +86,10 @@ impl HostConfig {
     /// folder) and save data by writing a new file and renaming it into place. So that the
     /// container can't add settings the tool on Windows would follow, the `settings` entries (a
     /// folder when the name ends in `/`, else a file, a JSON one as `{}`) are created first
-    /// when missing. (In a WSL distro, shared over NFS, which only shares folders, only the
-    /// other folders are read-only.) A new entry, or a change to one, is warned about with
-    /// `advice` when the run ends.
+    /// when missing. A settings entry can also be inside a data folder (`cli/plugins/`): it's
+    /// read-only too. (In a WSL distro, shared over NFS, which only shares folders, only the
+    /// other folders are read-only.) A new top-level entry, or a change to one, is warned about
+    /// with `advice` when the run ends.
     pub fn writable_only(
         mut self,
         names: &'static [&'static str],
@@ -147,6 +156,16 @@ impl HostConfig {
                 if files_too || entry.is_dir() {
                     // The entry itself, not what it links to.
                     readonly.push(Path::new(&host).join(name(&entry)).to_string_lossy().into_owned());
+                }
+            }
+            // Settings inside data folders, which the loop above leaves writable.
+            for &entry in settings {
+                let rel = entry.trim_end_matches('/');
+                let Some((top, _)) = rel.split_once('/') else { continue };
+                if names.iter().any(|n| n.trim_end_matches('/').eq_ignore_ascii_case(top))
+                    && (files_too || entry.ends_with('/'))
+                {
+                    readonly.push(Path::new(&host).join(rel.replace('/', "\\")).to_string_lossy().into_owned());
                 }
             }
             let dir = path.clone();
@@ -231,6 +250,17 @@ fn relative(rel: &str) -> Result<String> {
         return Err(Error::Config(format!("{rel:?} must be a path relative to the home folder")));
     }
     Ok(parts.join("/"))
+}
+
+/// Shell code that writes `contents` to `$HOME/<rel>`, replacing what's there (a symlink
+/// itself, not what it points to), or warns when it can't.
+pub(crate) fn write_command(rel: &str, contents: &str) -> Result<String> {
+    Ok(format!(
+        "f=\"$HOME\"/{rel}; {{ mkdir -p \"${{f%/*}}\" && rm -f \"$f\" && printf '%s' {contents} > \"$f\"; }} 2>/dev/null \
+         || echo \"agent-dev-container: couldn't write $f\" >&2; ",
+        rel = quote(&relative(rel)?),
+        contents = quote(contents),
+    ))
 }
 
 /// Shell code that links `$HOME/<rel>` to `target` unless a real file or folder is there.

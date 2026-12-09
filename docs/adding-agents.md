@@ -17,8 +17,9 @@ subcommand `agent-dev-container <name>` with the shared options (`--config`, `--
        title: "GitHub Copilot CLI",     // for help and messages
        program: "copilot",              // what runs in the container
        template: include_str!("copilot.devcontainer.json"),
+       hosts: &["api.githubcopilot.com"], // reachable besides GitHub, npm and Anthropic
        share_config,                    // fn(Sandbox) -> Sandbox
-       add_hint,                        // fn(hint, args) -> args
+       add_hint,                        // fn(hint, Sandbox, args) -> (Sandbox, args)
    };
    ```
 
@@ -39,6 +40,8 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
         .config(HostConfig::home_file(".copilot.json", "{}"))  // %USERPROFILE%\.copilot.json ↔ ~/.copilot.json
     // or a folder exposed through an environment variable instead of a home link:
     // .config(HostConfig::dir(r"D:\cfg").env("COPILOT_CONFIG_DIR"))
+    // or linked at other places in the home, e.g. one Windows folder for both Linux folders:
+    // .config(HostConfig::dir(appdata.join("devin")).link(".config/devin").link(".local/share/devin"))
 }
 ```
 
@@ -48,7 +51,8 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
   share it all writable. `.writable_only(names, settings, advice)` keeps only the named
   top-level entries of a folder writable (end a folder's name with `/`); every other entry
   there at start is mounted read-only, and the `settings` entries are created first when
-  missing so the container can't add them. The folder itself stays writable, since agents
+  missing so the container can't add them. A `settings` entry can be inside a writable
+  folder (Devin's `cli/plugins/`), which makes just it read-only. The folder itself stays writable, since agents
   make lock folders and save files by renaming them into place. In a WSL distro, where only
   folders can be shared, only the other folders are read-only. New entries are warned about
   when the run ends.
@@ -64,4 +68,6 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
 `add_hint` gets a short text telling the agent it runs in a dev container, where its
 definition is (`$AGENT_DEV_CONTAINER_CONFIG`) and that editing it gets it tools or
 folders. Pass it the agent's way (Claude uses `--append-system-prompt`), or return `args`
-unchanged when the arguments are a subcommand that doesn't take it.
+unchanged when the arguments are a subcommand that doesn't take it. An agent without a
+prompt option can get it as a file instead: `sandbox.home_file(rel, contents)` writes a
+file in the container's home at every start (Devin's always-on rule in `~/.devin/rules`).

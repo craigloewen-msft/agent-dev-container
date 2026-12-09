@@ -2,6 +2,7 @@
 //! writing a module like [`claude`] and listing it in [`ALL`].
 
 mod claude;
+mod devin;
 
 use crate::Sandbox;
 
@@ -17,15 +18,22 @@ pub struct Supported {
     /// The `devcontainer.json` (with comments) written to a workspace that has none. It must
     /// install `program`, typically with a dev container feature.
     pub template: &'static str,
+    /// The hosts (on port 443) it needs besides those every run can reach (Anthropic, GitHub
+    /// and npm, see the sandbox's allowlist).
+    pub hosts: &'static [&'static str],
     /// Shares the user's Windows config for the agent into `sandbox`.
     pub share_config: fn(sandbox: Sandbox) -> Sandbox,
-    /// The agent's arguments with `hint` (where its dev container definition is and how to
-    /// change it) added, e.g. as a system prompt.
-    pub add_hint: fn(hint: String, args: Vec<String>) -> Vec<String>,
+    /// Gives the agent `hint` (where its dev container definition is and how to change it):
+    /// returns its arguments with the hint added, e.g. as a system prompt, and `sandbox`, e.g.
+    /// with the hint written to a file it reads ([`Sandbox::home_file`]).
+    pub add_hint: AddHint,
 }
 
+/// [`Supported::add_hint`].
+pub type AddHint = fn(hint: String, sandbox: Sandbox, args: Vec<String>) -> (Sandbox, Vec<String>);
+
 /// Every supported agent, in the order `--help` lists them.
-pub const ALL: &[&Supported] = &[&claude::CLAUDE];
+pub const ALL: &[&Supported] = &[&claude::CLAUDE, &devin::DEVIN];
 
 /// The supported agent called `name`.
 pub fn find(name: &str) -> Option<&'static Supported> {

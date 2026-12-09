@@ -10,6 +10,7 @@ pub const CLAUDE: Supported = Supported {
     title: "Claude Code",
     program: "claude",
     template: include_str!("claude.devcontainer.json"),
+    hosts: &[],
     share_config,
     add_hint,
 };
@@ -18,11 +19,11 @@ pub const CLAUDE: Supported = Supported {
 const SUBCOMMANDS: [&str; 8] =
     ["mcp", "config", "update", "doctor", "install", "setup-token", "plugin", "migrate-installer"];
 
-fn add_hint(hint: String, args: Vec<String>) -> Vec<String> {
+fn add_hint(hint: String, sandbox: Sandbox, args: Vec<String>) -> (Sandbox, Vec<String>) {
     if args.first().is_some_and(|a| SUBCOMMANDS.contains(&a.as_str())) {
-        return args;
+        return (sandbox, args);
     }
-    ["--append-system-prompt".to_string(), hint].into_iter().chain(args).collect()
+    (sandbox, ["--append-system-prompt".to_string(), hint].into_iter().chain(args).collect())
 }
 
 /// What Claude Code writes as it runs in `.claude` (folders end in `/`), including its sign-in
