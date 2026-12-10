@@ -154,7 +154,9 @@ impl HostConfig {
             // folders in them can be read-only.
             let files_too = paths::wsl_path(&host).is_none();
             for entry in protected(&path, names) {
-                if files_too || entry.is_dir() {
+                // An entry the user can't read can't be shared read-only (MXC refuses to
+                // delegate it), and the container, running as the user, can't read it either.
+                if (files_too || entry.is_dir()) && readable(&entry) {
                     // The entry itself, not what it links to.
                     readonly.push(Path::new(&host).join(name(&entry)).to_string_lossy().into_owned());
                 }
@@ -232,6 +234,18 @@ fn matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_prefix('*') {
         Some(suffix) => name.to_ascii_lowercase().ends_with(&suffix.to_ascii_lowercase()),
         None => pattern.eq_ignore_ascii_case(name),
+    }
+}
+
+/// Whether the user can read entry `path` (list it, for a folder). A link is shared as itself.
+fn readable(path: &Path) -> bool {
+    if path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        return true;
+    }
+    match std::fs::read_dir(path) {
+        Ok(_) => true,
+        Err(_) if path.is_dir() => false,
+        Err(_) => std::fs::File::open(path).is_ok(),
     }
 }
 
