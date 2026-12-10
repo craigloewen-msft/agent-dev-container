@@ -2,6 +2,7 @@
 //! writing a module like [`claude`] and listing it in [`ALL`].
 
 mod claude;
+mod copilot;
 mod devin;
 
 use crate::Sandbox;
@@ -33,7 +34,7 @@ pub struct Supported {
 pub type AddHint = fn(hint: String, sandbox: Sandbox, args: Vec<String>) -> (Sandbox, Vec<String>);
 
 /// Every supported agent, in the order `--help` lists them.
-pub const ALL: &[&Supported] = &[&claude::CLAUDE, &devin::DEVIN];
+pub const ALL: &[&Supported] = &[&claude::CLAUDE, &copilot::COPILOT, &devin::DEVIN];
 
 /// The supported agent called `name`.
 pub fn find(name: &str) -> Option<&'static Supported> {

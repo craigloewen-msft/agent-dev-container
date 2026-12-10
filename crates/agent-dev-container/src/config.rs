@@ -79,7 +79,8 @@ impl HostConfig {
         self
     }
 
-    /// Shares only the folder's data, its top-level entries named `names`, read-write: every
+    /// Shares only the folder's data, its top-level entries named `names` (a name starting with
+    /// `*` matches every entry ending with the rest, e.g. `*.lock`), read-write: every
     /// other entry there when the run starts is read-only, so the container can't change
     /// settings, hooks or plugins that the tool on Windows would run. The folder itself stays
     /// writable, as tools make short-lived entries in it (Claude Code's sign-in refresh lock
@@ -162,9 +163,7 @@ impl HostConfig {
             for &entry in settings {
                 let rel = entry.trim_end_matches('/');
                 let Some((top, _)) = rel.split_once('/') else { continue };
-                if names.iter().any(|n| n.trim_end_matches('/').eq_ignore_ascii_case(top))
-                    && (files_too || entry.ends_with('/'))
-                {
+                if names.iter().any(|n| matches(n, top)) && (files_too || entry.ends_with('/')) {
                     readonly.push(Path::new(&host).join(rel.replace('/', "\\")).to_string_lossy().into_owned());
                 }
             }
@@ -220,13 +219,20 @@ fn create_entry(dir: &Path, entry: &str) -> Result<()> {
 /// The top-level entries of folder `dir` not named in `writable`.
 fn protected(dir: &Path, writable: &[&str]) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut found: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| !writable.iter().any(|w| w.trim_end_matches('/').eq_ignore_ascii_case(&name(p))))
-        .collect();
+    let mut found: Vec<PathBuf> =
+        entries.flatten().map(|e| e.path()).filter(|p| !writable.iter().any(|w| matches(w, &name(p)))).collect();
     found.sort();
     found
+}
+
+/// Whether entry `name` is the one `pattern` names (ignoring case and a trailing `/`), or ends
+/// with what follows a leading `*`.
+fn matches(pattern: &str, name: &str) -> bool {
+    let pattern = pattern.trim_end_matches('/');
+    match pattern.strip_prefix('*') {
+        Some(suffix) => name.to_ascii_lowercase().ends_with(&suffix.to_ascii_lowercase()),
+        None => pattern.eq_ignore_ascii_case(name),
+    }
 }
 
 fn name(path: &Path) -> String {

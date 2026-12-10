@@ -9,7 +9,8 @@ subcommand `agent-dev-container <name>` with the shared options (`--config`, `--
    workspaces without one. It must install the agent's CLI, ideally with a feature that
    installs it for `remoteUser` so the CLI can update itself.
 2. Add `supported/<name>.rs` with a `Supported` const (see
-   [`claude.rs`](../crates/agent-dev-container/src/supported/claude.rs)):
+   [`claude.rs`](../crates/agent-dev-container/src/supported/claude.rs) or
+   [`copilot.rs`](../crates/agent-dev-container/src/supported/copilot.rs)):
 
    ```rust
    pub const COPILOT: Supported = Supported {
@@ -17,7 +18,7 @@ subcommand `agent-dev-container <name>` with the shared options (`--config`, `--
        title: "GitHub Copilot CLI",     // for help and messages
        program: "copilot",              // what runs in the container
        template: include_str!("copilot.devcontainer.json"),
-       hosts: &["api.githubcopilot.com"], // reachable besides GitHub, npm and Anthropic
+       hosts: HOSTS,                    // reachable besides GitHub, npm and Anthropic
        share_config,                    // fn(Sandbox) -> Sandbox
        add_hint,                        // fn(hint, Sandbox, args) -> (Sandbox, args)
    };
@@ -36,10 +37,11 @@ path is shared read-write and linked into the container user's home:
 ```rust
 fn share_config(sandbox: Sandbox) -> Sandbox {
     sandbox
-        .config(HostConfig::home_dir(".copilot"))              // %USERPROFILE%\.copilot      ↔ ~/.copilot
-        .config(HostConfig::home_file(".copilot.json", "{}"))  // %USERPROFILE%\.copilot.json ↔ ~/.copilot.json
-    // or a folder exposed through an environment variable instead of a home link:
-    // .config(HostConfig::dir(r"D:\cfg").env("COPILOT_CONFIG_DIR"))
+        .config(HostConfig::home_dir(".claude"))              // %USERPROFILE%\.claude      ↔ ~/.claude
+        .config(HostConfig::home_file(".claude.json", "{}"))  // %USERPROFILE%\.claude.json ↔ ~/.claude.json
+    // or a folder exposed through an environment variable instead of a home link
+    // (Copilot's COPILOT_HOME, when it's set on Windows):
+    // .config(HostConfig::dir(r"D:\cfg").env("COPILOT_HOME"))
     // or linked at other places in the home, e.g. one Windows folder for both Linux folders:
     // .config(HostConfig::dir(appdata.join("devin")).link(".config/devin").link(".local/share/devin"))
 }
@@ -49,7 +51,8 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
   processes on Windows do.
 * Config can make the agent on Windows run programs (hooks, MCP servers, plugins), so don't
   share it all writable. `.writable_only(names, settings, advice)` keeps only the named
-  top-level entries of a folder writable (end a folder's name with `/`); every other entry
+  top-level entries of a folder writable (end a folder's name with `/`; `*.lock` matches
+  every name ending in `.lock`); every other entry
   there at start is mounted read-only, and the `settings` entries are created first when
   missing so the container can't add them. A `settings` entry can be inside a writable
   folder (Devin's `cli/plugins/`), which makes just it read-only. The folder itself stays writable, since agents
@@ -61,7 +64,10 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
   these checks run at the next start.
 * A missing path is created first: a folder, or a file with the given content.
 * The links (`ln -sfn`) are made at the start of every run. Writes through a symlinked
-  single file work: the agent saving `~/.copilot.json` updates the Windows file.
+  single file work: the agent saving `~/.claude.json` updates the Windows file.
+* `Sandbox::env` passes a secret the container can't get from the shared config, such as a
+  sign-in the agent on Windows keeps in the Windows Credential Manager (Copilot's
+  `COPILOT_GITHUB_TOKEN`).
 
 ## The hint
 
@@ -70,4 +76,5 @@ definition is (`$AGENT_DEV_CONTAINER_CONFIG`) and that editing it gets it tools 
 folders. Pass it the agent's way (Claude uses `--append-system-prompt`), or return `args`
 unchanged when the arguments are a subcommand that doesn't take it. An agent without a
 prompt option can get it as a file instead: `sandbox.home_file(rel, contents)` writes a
-file in the container's home at every start (Devin's always-on rule in `~/.devin/rules`).
+file in the container's home at every start (Devin's always-on rule in `~/.devin/rules`,
+Copilot's instructions file in a folder named in `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`).

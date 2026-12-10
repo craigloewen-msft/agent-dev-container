@@ -1,0 +1,20 @@
+// The dev container of this folder's GitHub Copilot CLI agent (created by
+// `agent-dev-container copilot`). It's a standard devcontainer.json (https://containers.dev):
+// VS Code, Codespaces and the devcontainer CLI can use it too. Edit it to change the agent's
+// environment:
+//   - tools: add features (https://containers.dev/features), a postCreateCommand, or
+//     replace "image" with "build": { "dockerfile": "Dockerfile" };
+//   - folders: add bind mounts, e.g.
+//       "mounts": [ "source=D:\\data,target=/mnt/d/data,type=bind" ]
+//     (the target must be the folder's WSL path).
+// agent-dev-container shows the changes and asks you to approve them on its next start.
+{
+  "name": "GitHub Copilot CLI",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    // GitHub Copilot CLI, installed system-wide from its GitHub release; options (e.g.
+    // "version"): https://github.com/craigloewen-msft/devcontainer-copilot/tree/main/src/copilot
+    "ghcr.io/craigloewen-msft/devcontainer-copilot/copilot:1": {}
+  },
+  "remoteUser": "vscode"
+}

@@ -39,6 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/craigloewen-msft/agent-dev-containe
 | Command | Agent | Docs |
 |---|---|---|
 | `agent-dev-container claude` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | [docs/agents/claude.md](docs/agents/claude.md) |
+| `agent-dev-container copilot` | [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli) | [docs/agents/copilot.md](docs/agents/copilot.md) |
 | `agent-dev-container devin` | [Devin CLI](https://docs.devin.ai/cli) | [docs/agents/devin.md](docs/agents/devin.md) |
 
 More can be added: see [docs/adding-agents.md](docs/adding-agents.md).
