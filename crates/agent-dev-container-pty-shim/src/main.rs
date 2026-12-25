@@ -29,6 +29,7 @@ mod linux {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Command, ExitStatus, Stdio};
+    use std::time::Duration;
 
     const USAGE: &str =
         "usage: agent-dev-container-pty-shim [--cols N] [--rows N] [--term TERM] -- <command> [args...]";
@@ -170,7 +171,7 @@ mod linux {
                 Ok(Some(Frame::Eof)) => {
                     // "No more input", like ^D typed at a terminal, not a hangup: the
                     // program still gets to process what was already sent.
-                    let _ = master.write_all(&[eof_char(master.as_raw_fd())]);
+                    end_input(master);
                     return;
                 }
                 Ok(None) => {
@@ -184,6 +185,38 @@ mod linux {
                 }
             }
         }
+    }
+
+    /// Sends the EOF character each time the program is out of input, until the shim exits.
+    /// Once isn't enough: after a partial line it only hands over that line, a shell switching
+    /// to its prompt loses it, and it ends the input of just one of several readers.
+    fn end_input(mut master: File) {
+        let mut wait = Duration::from_millis(50);
+        loop {
+            let waiting = input_waiting(master.as_raw_fd());
+            if !matches!(waiting, Ok(true)) {
+                let sent = master.write_all(&[eof_char(master.as_raw_fd())]);
+                if waiting.is_err() || sent.is_err() {
+                    return;
+                }
+            }
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(Duration::from_secs(1));
+        }
+    }
+
+    /// Whether the terminal holds input (or an end of input) that the program hasn't read.
+    fn input_waiting(master: RawFd) -> io::Result<bool> {
+        // Opened for each check: an open slave would hide the command closing its side.
+        let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+        // SAFETY: TIOCGPTPEER takes open flags and returns a new fd.
+        let fd = unsafe { libc::ioctl(master, libc::TIOCGPTPEER as _, flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the ioctl succeeded, so the fd is open and owned by us.
+        let slave = unsafe { OwnedFd::from_raw_fd(fd) };
+        poll_readable(slave.as_raw_fd(), 0)
     }
 
     fn eof_char(fd: libc::c_int) -> u8 {

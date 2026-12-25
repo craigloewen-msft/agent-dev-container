@@ -40,7 +40,9 @@ Everything is under `%LOCALAPPDATA%\agent-dev-container\`:
 ## Known limitations
 
 * When stdin is piped, the agent still sees a TTY. Input is forwarded as keystrokes, and
-  the end of input arrives as `^D`.
+  the end of input arrives as `^D`, repeated whenever no input is waiting until the command
+  exits. A program that ignores `^D` keeps running. So does bash when the input ends partway
+  through a line at its prompt: end the input with a newline.
 * An MXC store allows **one live session at a time** (otherwise `0x80070020`, a sharing
   violation), so a run started while another is live gets its own store, `slot-1` and up.
   That store starts empty (no disk to build into), so the run builds its image as a tar

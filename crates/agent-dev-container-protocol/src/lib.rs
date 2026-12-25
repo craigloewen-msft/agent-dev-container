@@ -31,8 +31,9 @@ pub enum Frame {
     Data(Vec<u8>),
     /// The host terminal changed size.
     Resize { cols: u16, rows: u16 },
-    /// No more input: the shim sends the terminal's EOF character (normally `^D`) and
-    /// stops reading. Closing the stream without this frame hangs up the session instead.
+    /// No more input: the shim stops reading, and sends the terminal's EOF character (normally
+    /// `^D`) whenever the program has no input left. Closing the stream without this frame
+    /// hangs up the session instead.
     Eof,
 }
 

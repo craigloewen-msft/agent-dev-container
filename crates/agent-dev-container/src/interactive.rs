@@ -30,7 +30,8 @@ impl Sandbox {
     /// provide the terminal, so the image needs nothing extra beyond `/bin/sh`.
     /// Windows paths in `argv` are rewritten to container paths and shared.
     /// If stdin is not a console, its bytes are forwarded as-is and its end is
-    /// delivered as the terminal's EOF character (like typing `^D`).
+    /// delivered as the terminal's EOF character (like typing `^D`), repeated until the
+    /// command exits.
     pub fn run_interactive<S: AsRef<str>>(&self, argv: &[S]) -> Result<i32> {
         let terminal = Terminal::detect();
         let (cols, rows) = terminal.size().unwrap_or(DEFAULT_SIZE);
