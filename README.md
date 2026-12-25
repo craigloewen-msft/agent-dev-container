@@ -7,7 +7,7 @@ interactive terminal. Every run gets a fresh container, built from the folder's 
 ```powershell
 cd C:\src\my-project
 agent-dev-container claude                        # Claude Code in a temporary dev container for this folder
-agent-dev-container claude --rebuild              # rebuild the image, pulling the base image and features again
+agent-dev-container claude --rebuild              # pull the base image and features again, and reinstall them
 agent-dev-container claude --config ..\other.json # use another definition
 agent-dev-container claude --shell                # bash instead of claude
 agent-dev-container claude --attach               # a shell in the container claude is running for this folder

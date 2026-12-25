@@ -2,9 +2,10 @@
 //! every change to a definition makes a new one, in three places: the tar in
 //! `%LOCALAPPDATA%\agent-dev-container\images\`, the `wslc` build store, and MXC's store.
 //!
-//! The index (`images\index.json`) records the current image of each definition file. Only
-//! the current images of definitions that still exist and were used in the last
-//! [`KEEP_DAYS`] days are kept ([`Retained`]); the rest are removed from all three places.
+//! The index (`images\index.json`) records the current image of each definition file, and its
+//! last `--rebuild` ([`Rebuilt`]). Only the current images of definitions that still
+//! exist and were used in the last [`KEEP_DAYS`] days are kept ([`Retained`]); the rest are
+//! removed from all three places.
 //! MXC's store can only be reached through a live session, so it's pruned by each run
 //! ([`prune_store`] with the run's session). Removing images frees space in the store's
 //! disk for reuse but doesn't shrink it, so the store is deleted when its disk passes
@@ -76,8 +77,31 @@ struct Entry {
     /// The base image built from its Dockerfile, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<String>,
+    /// Its last `--rebuild`, if it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rebuilt: Option<Rebuilt>,
     /// Seconds since the Unix epoch.
     last_used: u64,
+}
+
+/// A `--rebuild` of a definition. Its stamp is part of the definition's builds from then on, so
+/// they install everything again instead of using layers cached before it, and later runs find
+/// the rebuilt image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Rebuilt {
+    /// Unique to this rebuild.
+    pub stamp: String,
+    /// The Dockerfile it built ([`dockerfile_id`](crate::devcontainer::dockerfile_id)), if the
+    /// definition has one. Another Dockerfile is built without the stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dockerfile: Option<String>,
+}
+
+impl Rebuilt {
+    pub fn now(dockerfile: Option<String>) -> Self {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        Self { stamp: stamp.to_string(), dockerfile }
+    }
 }
 
 /// The images to keep: `repository:tag` references.
@@ -91,6 +115,16 @@ impl Retained {
 }
 
 impl Index {
+    /// Makes `tag` (built on `base`) the current image of definition `config`, used at `now`.
+    /// Its last rebuild is `rebuilt`, else the one it had.
+    fn record(&mut self, config: &Path, tag: &str, base: Option<&str>, rebuilt: Option<Rebuilt>, now: u64) {
+        let key = index_key(config);
+        let rebuilt = rebuilt.or_else(|| self.definitions.get(&key)?.rebuilt.clone());
+        let base = base.filter(|b| b.starts_with(&format!("{IMAGE_NAME}-base:"))).map(String::from);
+        let entry = Entry { config: config.to_path_buf(), tag: tag.to_string(), base, rebuilt, last_used: now };
+        self.definitions.insert(key, entry);
+    }
+
     /// Drops the definitions that are gone or unused for [`KEEP_DAYS`], and returns the
     /// images of the rest.
     fn retain(&mut self, now: u64, exists: impl Fn(&Path) -> bool) -> Retained {
@@ -112,9 +146,14 @@ fn read_index(path: &Path) -> Index {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
-/// Records `tag` (built on `base`) as the current image of definition `config`, used now,
-/// and returns the images to keep.
-pub(crate) fn record(config: &Path, tag: &str, base: Option<&str>) -> Result<Retained> {
+/// The last `--rebuild` of definition `config`, if it had one.
+pub(crate) fn rebuilt(config: &Path) -> Option<Rebuilt> {
+    read_index(&images_dir().join("index.json")).definitions.remove(&index_key(config))?.rebuilt
+}
+
+/// Records `tag` (built on `base`) as the current image of definition `config`, used now, and
+/// `rebuilt` as its last rebuild if this was one, and returns the images to keep.
+pub(crate) fn record(config: &Path, tag: &str, base: Option<&str>, rebuilt: Option<Rebuilt>) -> Result<Retained> {
     let dir = images_dir();
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
     let lock_path = dir.join("index.lock");
@@ -124,11 +163,7 @@ pub(crate) fn record(config: &Path, tag: &str, base: Option<&str>) -> Result<Ret
 
     let path = dir.join("index.json");
     let mut index = read_index(&path);
-    let base = base.filter(|b| b.starts_with(&format!("{IMAGE_NAME}-base:"))).map(String::from);
-    index.definitions.insert(
-        index_key(config),
-        Entry { config: config.to_path_buf(), tag: tag.to_string(), base, last_used: now() },
-    );
+    index.record(config, tag, base, rebuilt, now());
     let retained = index.retain(now(), Path::is_file);
     // Written whole and renamed, so a reader never sees a partial index.
     let partial = dir.join(format!("index.{}.partial", std::process::id()));
@@ -483,5 +518,33 @@ fn remove_old_store() {
         let _ = std::fs::remove_dir_all(&old);
         let _ = std::fs::create_dir_all(data_dir());
         let _ = std::fs::write(&marker, "");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_definition_keeps_its_last_rebuild() {
+        let (config, other) = (Path::new("C:/a/devcontainer.json"), Path::new("C:/b/devcontainer.json"));
+        let rebuilt = |index: &Index, config| index.definitions[&index_key(config)].rebuilt.clone();
+        // An index from before rebuilds were recorded.
+        let text = r#"{"definitions":{"c:/a/devcontainer.json":
+            {"config":"C:/a/devcontainer.json","tag":"agent-dev-container:1","lastUsed":1}}}"#;
+        let mut index: Index = serde_json::from_str(text).unwrap();
+        assert_eq!(rebuilt(&index, config), None);
+
+        let first = Rebuilt { stamp: "1".into(), dockerfile: Some("d".into()) };
+        index.record(config, "agent-dev-container:2", None, Some(first.clone()), 2);
+        index.record(config, "agent-dev-container:3", None, None, 3);
+        index.record(other, "agent-dev-container:3", None, None, 3);
+        let mut index: Index = serde_json::from_str(&serde_json::to_string(&index).unwrap()).unwrap();
+        assert_eq!(rebuilt(&index, config), Some(first));
+        assert_eq!(rebuilt(&index, other), None);
+
+        let second = Rebuilt { stamp: "2".into(), dockerfile: None };
+        index.record(config, "agent-dev-container:4", None, Some(second.clone()), 4);
+        assert_eq!(rebuilt(&index, config), Some(second));
     }
 }

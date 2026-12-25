@@ -68,8 +68,8 @@ images that already have Node 22 or later.
 * It's installed for `remoteUser`, so Claude's own updater (and `claude update`) works in
   the container, but an update lasts only until claude exits.
 * Each run starts from the cached image, with the version from when the image was built.
-  The image is rebuilt when the base image or the feature changes (`--rebuild` checks for
-  both).
+  The image is rebuilt when the base image or the feature changes. `--rebuild` always
+  installs the feature again, which updates Claude.
 * Pin a version, or use another npm registry (e.g. where `registry.npmjs.org` is blocked),
   with the feature's options:
 

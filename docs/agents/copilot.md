@@ -91,8 +91,9 @@ and musl (Alpine) images.
 
 * Copilot doesn't update itself in the container (the feature sets
   `COPILOT_AUTO_UPDATE=false`). Each run starts from the cached image, with the version from
-  when the image was built. The image is rebuilt when the base image or the feature changes
-  (`--rebuild` checks for both). Pin a version with the feature's options:
+  when the image was built. The image is rebuilt when the base image or the feature changes.
+  `--rebuild` always installs the feature again, which updates Copilot. Pin a
+  version with the feature's options:
 
 ```jsonc
 "features": {

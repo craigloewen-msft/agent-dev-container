@@ -12,6 +12,7 @@ mod build;
 pub(crate) mod config;
 
 pub(crate) use approval::{Approvals, Checked, Source};
+pub(crate) use build::dockerfile_id;
 pub use config::Config;
 
 use crate::paths::{self, Access};
@@ -76,6 +77,8 @@ pub(crate) struct BuildOptions<'a> {
     pub image_name: &'a str,
     /// Pull the base image and fetch the features again.
     pub rebuild: bool,
+    /// The definition's last rebuild: this one with `rebuild`, else the recorded one, if any.
+    pub rebuilt: Option<&'a crate::images::Rebuilt>,
     /// The MXC store the image is for, built straight into it when it exists.
     pub store: Option<&'a crate::images::Store>,
     pub messages: &'a Messages,
@@ -116,8 +119,7 @@ pub struct DevContainer {
 /// Builds `config`'s image (or reuses it) and resolves everything else needed to run it.
 pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContainer> {
     let features = build::features(config, options.rebuild, options.messages)?;
-    let mut image =
-        build::image(config, &features, options.image_name, options.rebuild, options.store, options.messages)?;
+    let mut image = build::image(config, &features, options)?;
     let volume_owner = if config.volumes.is_empty() { None } else { build::owner(&mut image, options.messages) };
     let environment = image.merged.environment(&image.env);
 

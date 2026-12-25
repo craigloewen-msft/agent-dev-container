@@ -83,8 +83,8 @@ feature (`ghcr.io/craigloewen-msft/devcontainer-devin/devin:1`), which installs 
 from Cognition's release manifest into `/usr/local/lib/devin`, checking its SHA-256.
 
 * Each run starts from the cached image, with the version from when the image was built.
-  The image is rebuilt when the base image or the feature changes (`--rebuild` checks for
-  both). Pin a version with the feature's options:
+  The image is rebuilt when the base image or the feature changes. `--rebuild` always
+  installs the feature again, which updates Devin. Pin a version with the feature's options:
 
 ```jsonc
 "features": {

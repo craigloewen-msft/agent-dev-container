@@ -8,14 +8,19 @@
 //! generated Dockerfile and feature files) and reused until any of that changes. A tag is
 //! never reused for different content, because MXC never re-imports a tag it already has.
 //!
+//! What a feature or a Dockerfile installs can change without any of that changing (e.g. the
+//! latest version of an agent), so each `--rebuild` has a stamp ([`Rebuilt`]) that's part of the
+//! build: it makes a new tag, and no store has layers cached for it ([`add_stamp`],
+//! [`BaseBuild::no_cache`]). Later runs build with the same stamp, so they use that image.
+//!
 //! The image is built straight into the run's MXC store, through a `wslc` session opened on
 //! it ([`StoreSession`]), which lists it as having it ([`Store::has_image`]). A store that
 //! doesn't exist yet can't be opened that way, so then it's built in `wslc`'s own store and
 //! saved to `%LOCALAPPDATA%\agent-dev-container\images\<id>.tar`, which MXC imports.
 
 use super::config::Config;
-use super::Messages;
-use crate::images::Store;
+use super::{BuildOptions, Messages};
+use crate::images::{Rebuilt, Store};
 use crate::progress::{file_size, Bar};
 use crate::{Error, Result};
 use devcontainer_spec::{Feature, FeatureSource, ImageMetadata, Merged, OciReference};
@@ -115,21 +120,16 @@ fn http_agent(timeout: Duration) -> ureq::Agent {
 }
 
 /// Builds (or reuses) the image of `config` with `features` installed, tagged
-/// `<image_name>:<id>`. With `rebuild`, the base image is pulled or built again first.
+/// `<image_name>:<id>`. With `rebuild`, the base image is pulled or built again first, and the
+/// features are installed again.
 ///
 /// It's built straight into `store` (the run's MXC store) when that exists, so MXC needs no
 /// tar; otherwise (a new store, or one whose base image can't match `wslc`'s) it's built in
 /// `wslc`'s own store and exported to a tar for MXC to import. Either way the base image is
 /// in `wslc`'s store, which its id (part of the image's) is read from.
-pub(crate) fn image(
-    config: &Config,
-    features: &[Feature],
-    image_name: &str,
-    rebuild: bool,
-    store: Option<&Store>,
-    messages: &Messages,
-) -> Result<Image> {
-    let base = Base::of(config, image_name, messages)?;
+pub(crate) fn image(config: &Config, features: &[Feature], options: &BuildOptions) -> Result<Image> {
+    let BuildOptions { image_name, rebuild, rebuilt, store, messages } = *options;
+    let base = Base::of(config, image_name, rebuilt, messages)?;
     base.ensure(rebuild, None, messages)?;
     let base_info = inspect(base.tag(), None)?;
     let merged = devcontainer_spec::merge(&base_info.metadata, features, &config.spec);
@@ -139,11 +139,11 @@ pub(crate) fn image(
     let _cleanup = RemoveOnDrop(context.clone());
     let dockerfile = devcontainer_spec::write_features_build(&context, base.tag(), features, &users)?;
     keep_proxy_for_sudo(&dockerfile, &users.remote)?;
+    if let Some(rebuilt) = rebuilt {
+        add_stamp(&context, rebuilt)?;
+    }
 
-    let mut hash = Sha256::new();
-    hash.update(base_info.id.as_bytes());
-    hash_dir(&mut hash, &context, &context)?;
-    let id: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let id = image_id(&base_info.id, &context)?;
     let tag = format!("{image_name}:{id}");
     let images = images_dir();
     let tar = images.join(format!("{id}.tar"));
@@ -152,9 +152,7 @@ pub(crate) fn image(
         .and_then(|text| serde_json::from_str::<Image>(&text).ok())
         .filter(|image| image.tag == tag);
     if let Some(mut image) = cached {
-        // With `rebuild`, an image only the store's list says it has is built again, which
-        // also mends a list that's wrong.
-        if tar.is_file() || (!rebuild && store.is_some_and(|s| s.has_image(&tag))) {
+        if tar.is_file() || store.is_some_and(|s| s.has_image(&tag)) {
             messages.info(&format!("Image {tag} is up to date"));
             image.base = base.tag().to_string();
             image.tar = tar.is_file().then_some(tar);
@@ -411,6 +409,27 @@ fn keep_proxy_for_sudo(dockerfile: &Path, remote_user: &str) -> Result<()> {
     std::fs::write(dockerfile, text).map_err(|e| Error::io(format!("writing {}", dockerfile.display()), e))
 }
 
+/// Adds the stamp of `rebuilt` to the features build in `context`, in the file it copies before
+/// the first feature, so no layer that installs a feature is cached from before the rebuild.
+fn add_stamp(context: &Path, rebuilt: &Rebuilt) -> Result<()> {
+    let path = context.join("features").join("builtin.env");
+    let mut text = std::fs::read_to_string(&path).map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
+    text += &format!("# rebuilt {}\n", rebuilt.stamp);
+    std::fs::write(&path, text).map_err(|e| Error::io(format!("writing {}", path.display()), e))
+}
+
+/// The content id of the image the build in `context` makes on the base image with id `base`.
+fn image_id(base: &str, context: &Path) -> Result<String> {
+    let mut hash = Sha256::new();
+    hash.update(base.as_bytes());
+    hash_dir(&mut hash, context, context)?;
+    Ok(short_id(hash))
+}
+
+fn short_id(hash: Sha256) -> String {
+    hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
 /// The `(uid, gid)` `image` runs as, which its volumes are created owned by so its user can
 /// write to them. It's looked up once, by running the image (an image built into a store is
 /// looked up while it's built), and kept with the image; when that fails it's warned about,
@@ -497,13 +516,39 @@ struct BaseBuild {
     /// `--build-arg` values (`key=value`) and `--target`.
     args: Vec<String>,
     target: Option<String>,
+    /// Built without cached layers: its tag is from a `--rebuild`, and a store may have layers
+    /// from before it.
+    no_cache: bool,
+}
+
+/// The content id of `config`'s Dockerfile, if it has one: of its text, build arguments, target
+/// and context folder.
+pub(crate) fn dockerfile_id(config: &Config) -> Result<Option<String>> {
+    let (Some(dockerfile), Some((_, build))) = (config.dockerfile()?, config.spec.dockerfile()) else {
+        return Ok(None);
+    };
+    let context = config.dir().join(build.context.as_deref().unwrap_or("."));
+    let mut hash = Sha256::new();
+    hash.update(&dockerfile.text);
+    hash.update(format!("\0{:?}\0{:?}\0{}", build.args, build.target, context.display()).to_lowercase());
+    Ok(Some(short_id(hash)))
+}
+
+/// The id of the base image `rebuilt` built from Dockerfile `dockerfile` ([`dockerfile_id`]), or
+/// `None` if it built another one (or there was no rebuild).
+fn rebuilt_base_id(dockerfile: &str, rebuilt: Option<&Rebuilt>) -> Option<String> {
+    let rebuilt = rebuilt.filter(|r| r.dockerfile.as_deref() == Some(dockerfile))?;
+    Some(short_id(Sha256::new().chain_update(format!("{dockerfile}\0{}", rebuilt.stamp))))
 }
 
 impl Base {
-    /// The base image of `config`: its `image`, or its Dockerfile tagged by content. Checked
-    /// against the administrator's MXC registry policy ([`check_registry_policy`]).
-    fn of(config: &Config, image_name: &str, messages: &Messages) -> Result<Base> {
-        let (Some(dockerfile), Some((_, build))) = (config.dockerfile()?, config.spec.dockerfile()) else {
+    /// The base image of `config`: its `image`, or its Dockerfile tagged by content (and by
+    /// `rebuilt`, if that built this Dockerfile). Checked against the administrator's MXC
+    /// registry policy ([`check_registry_policy`]).
+    fn of(config: &Config, image_name: &str, rebuilt: Option<&Rebuilt>, messages: &Messages) -> Result<Base> {
+        let (Some(dockerfile), Some((_, build)), Some(id)) =
+            (config.dockerfile()?, config.spec.dockerfile(), dockerfile_id(config)?)
+        else {
             let image = config.spec.image.clone().expect("a definition has an image or a Dockerfile");
             check_registry_policy(&[image.as_str()], config.path(), messages)?;
             return Ok(Base::Pulled(image));
@@ -511,10 +556,9 @@ impl Base {
         let (path, text) = (dockerfile.path, dockerfile.text);
         let context = config.dir().join(build.context.as_deref().unwrap_or("."));
         check_registry_policy(&from_images(&text), &path, messages)?;
-        let mut hash = Sha256::new();
-        hash.update(&text);
-        hash.update(format!("\0{:?}\0{:?}\0{}", build.args, build.target, context.display()).to_lowercase());
-        let id: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
+        let rebuilt_id = rebuilt_base_id(&id, rebuilt);
+        let no_cache = rebuilt_id.is_some();
+        let id = rebuilt_id.unwrap_or(id);
         Ok(Base::Built(BaseBuild {
             tag: format!("{image_name}-base:{id}"),
             path,
@@ -522,6 +566,7 @@ impl Base {
             context,
             args: build.args.iter().map(|(key, value)| format!("{key}={value}")).collect(),
             target: build.target.clone(),
+            no_cache,
         }))
     }
 
@@ -571,6 +616,9 @@ impl Base {
         let started = Instant::now();
         let mut cmd = wslc(name);
         cmd.args(["build", "-t", tag, "-f"]).arg(&file);
+        if build.no_cache {
+            cmd.arg("--no-cache");
+        }
         for arg in &build.args {
             cmd.arg("--build-arg").arg(arg);
         }
@@ -824,5 +872,43 @@ struct RemoveOnDrop(PathBuf);
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rebuilt(stamp: &str, dockerfile: Option<&str>) -> Rebuilt {
+        Rebuilt { stamp: stamp.into(), dockerfile: dockerfile.map(String::from) }
+    }
+
+    #[test]
+    fn a_rebuild_changes_the_image_id() {
+        let id = |rebuilt: Option<Rebuilt>| {
+            let context = std::env::temp_dir().join(format!("agent-dev-container-{}-{}", std::process::id(), unique()));
+            let _cleanup = RemoveOnDrop(context.clone());
+            let users = devcontainer_spec::Users { container: "root".into(), remote: "vscode".into() };
+            devcontainer_spec::write_features_build(&context, "base", &[], &users).unwrap();
+            if let Some(rebuilt) = rebuilt {
+                add_stamp(&context, &rebuilt).unwrap();
+            }
+            image_id("sha256:1", &context).unwrap()
+        };
+        assert_eq!(id(None), id(None));
+        assert_eq!(id(Some(rebuilt("1", None))), id(Some(rebuilt("1", None))));
+        assert_ne!(id(Some(rebuilt("1", None))), id(None));
+        assert_ne!(id(Some(rebuilt("1", None))), id(Some(rebuilt("2", None))));
+    }
+
+    #[test]
+    fn a_rebuild_only_changes_the_base_image_of_the_dockerfile_it_built() {
+        let first = rebuilt_base_id("a", Some(&rebuilt("1", Some("a"))));
+        assert!(first.is_some());
+        assert_eq!(first, rebuilt_base_id("a", Some(&rebuilt("1", Some("a")))));
+        assert_ne!(first, rebuilt_base_id("a", Some(&rebuilt("2", Some("a")))));
+        assert_eq!(rebuilt_base_id("b", Some(&rebuilt("1", Some("a")))), None);
+        assert_eq!(rebuilt_base_id("a", Some(&rebuilt("1", None))), None);
+        assert_eq!(rebuilt_base_id("a", None), None);
     }
 }

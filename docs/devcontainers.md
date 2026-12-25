@@ -11,7 +11,7 @@ and extra folders from its mounts.
 | Option | Meaning |
 |---|---|
 | `--config <file>` | Use this definition instead of the workspace's |
-| `--rebuild` | Rebuild the image from the definition, pulling the base image and features again |
+| `--rebuild` | Rebuild the image from the definition: pull the base image and features again, and reinstall the features. A Dockerfile is built again without the cache, but its `FROM` image isn't pulled again |
 | `--shell` | Runs `bash` instead of the agent, e.g. `agent-dev-container claude --shell -c "sudo apt-get install -y jq"` |
 | `--attach` | Opens a shell in the container a run of the agent is already running for this folder (see [Attaching](#attaching)) |
 
@@ -148,7 +148,8 @@ need to be on Windows, such as `node_modules` in the workspace:
 * Anything installed outside the definition is gone when the agent exits. Project files
   and the agent's config are on Windows and are kept.
 * The agent's own CLI comes from the definition too, typically as a feature. It can update
-  itself during a run, but the update is gone afterwards; `--rebuild` picks up the latest.
+  itself during a run, but the update is gone afterwards; `--rebuild` picks up the latest,
+  for the definition it's run with.
 * Runs can run at once, also in the same folder. Each uses its own MXC store in
   `%LOCALAPPDATA%\agent-dev-container\store\`, since a store allows one live session, so
   the first run alongside another builds and imports its image into a new store (see

@@ -40,7 +40,7 @@ impl Agents {
     /// changed and asks; without a terminal to ask on, or if the user says no, the approved
     /// version is used (and a definition never approved can't run). The supported agent's
     /// own template needs no approval. See [`devcontainer::approval`]. `--rebuild` pulls the
-    /// base image and features again.
+    /// base image and features again, and installs the features again.
     pub fn up(&self, kind: &'static Supported, args: &AgentArgs, cwd: &Path) -> Result<Session> {
         let cwd = PathBuf::from(paths::host_path(cwd)?);
         let config_arg = args
@@ -105,7 +105,7 @@ impl Agents {
     }
 
     /// Builds the image of (approved) definition `used` of host folder `workspace`, pulling
-    /// its base image and features again if `rebuild`, into image store `store`, else into
+    /// and installing it all again if `rebuild`, into image store `store`, else into
     /// one leased for it ([`images::Store::lease`]), which is returned with it.
     fn build(
         &self,
@@ -136,26 +136,37 @@ impl Agents {
                 Arc::new(images::Store::lease(Some(&self.messages), &volumes)?)
             }
         };
+        let rebuilt = if rebuild {
+            Some(images::Rebuilt::now(devcontainer::dockerfile_id(&config)?))
+        } else {
+            images::rebuilt(config.path())
+        };
         let dev_container = devcontainer::build(
             &config,
-            &BuildOptions { image_name: images::IMAGE_NAME, rebuild, store: Some(&store), messages: &self.messages },
+            &BuildOptions {
+                image_name: images::IMAGE_NAME,
+                rebuild,
+                rebuilt: rebuilt.as_ref(),
+                store: Some(&store),
+                messages: &self.messages,
+            },
         )?;
-        self.prune(&dev_container);
+        self.prune(&dev_container, rebuilt.filter(|_| rebuild));
         Ok((dev_container, store))
     }
 
-    /// Records `dev_container`'s image as its definition's current one, and removes the
-    /// images no definition uses anymore: their tars now, and from the `wslc` build store
-    /// in the background. A failure only warns.
-    fn prune(&self, dev_container: &DevContainer) {
-        let retained =
-            match images::record(dev_container.config(), dev_container.image(), Some(dev_container.base_image())) {
-                Ok(retained) => retained,
-                Err(e) => {
-                    self.messages.warn(&format!("could not record the image, so old images aren't removed: {e}"));
-                    return;
-                }
-            };
+    /// Records `dev_container`'s image as its definition's current one (and `rebuilt`, if it was
+    /// just rebuilt), and removes the images no definition uses anymore: their tars now, and
+    /// from the `wslc` build store in the background. A failure only warns.
+    fn prune(&self, dev_container: &DevContainer, rebuilt: Option<images::Rebuilt>) {
+        let base = Some(dev_container.base_image());
+        let retained = match images::record(dev_container.config(), dev_container.image(), base, rebuilt) {
+            Ok(retained) => retained,
+            Err(e) => {
+                self.messages.warn(&format!("could not record the image, so old images aren't removed: {e}"));
+                return;
+            }
+        };
         images::prune_tars(&retained, &self.messages);
         let session = std::env::var("WSLC_SESSION").ok().filter(|s| !s.is_empty());
         std::thread::spawn(move || images::prune_store(session.as_deref(), None, &retained));
@@ -242,7 +253,7 @@ pub struct AgentArgs {
     /// Use dev container definition FILE instead of the workspace's
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
-    /// Rebuild the dev container image, pulling its base image and features again
+    /// Rebuild the dev container image: pull its base image and features again, and reinstall them
     #[arg(long)]
     pub rebuild: bool,
 }
