@@ -63,8 +63,8 @@ commit adding named volumes that isn't in a release yet (see `[patch]` in
 
 ```powershell
 cargo install --path crates\agent-dev-container
-Get-ChildItem target\release -Depth 1 -Include wslcsdk.dll, mxc-wslc-gateway.tar -Recurse |
-  Sort-Object LastWriteTime | Copy-Item -Destination $env:USERPROFILE\.cargo\bin\
+# With older Cargo versions, both files are in target\release\ instead.
+Copy-Item target\release\build\wslcsdk.dll, target\release\build\mxc-wslc-gateway.tar $env:USERPROFILE\.cargo\bin\
 ```
 
 `agent-dev-container.exe` needs `wslcsdk.dll` and `mxc-wslc-gateway.tar` (the image of MXC's
