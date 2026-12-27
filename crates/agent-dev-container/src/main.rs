@@ -175,7 +175,7 @@ fn run_in(agent: &Supported, session: &Session, cwd: &Path, shell: bool, args: V
         (sandbox, "bash", args)
     } else {
         let (sandbox, args) = (agent.add_hint)(hint(session)?, sandbox, args);
-        (sandbox, agent.program, args)
+        (sandbox.setup(&agent.installed_check(session.dev_container().config())), agent.program, args)
     };
     let argv: Vec<String> = std::iter::once(program.to_string()).chain(args).collect();
     let code = sandbox.run_interactive(&argv)?;

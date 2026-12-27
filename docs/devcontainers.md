@@ -52,7 +52,9 @@ watch what it does or try a command in its environment.
    in `wslc`'s store and saved as a tar in `%LOCALAPPDATA%\agent-dev-container\images\`
    for MXC to import.
 5. **Run:** a fresh container starts, runs the create and start commands, then the agent,
-   in cwd when it's inside the workspace, otherwise in the workspace.
+   in cwd when it's inside the workspace, otherwise in the workspace. If the container
+   doesn't have the agent (e.g. the definition was created for another one), the run stops
+   with exit code 127 and names the feature to add.
    `AGENT_DEV_CONTAINER_CONFIG` holds the definition's container path, and the agent is
    told it may edit it to get tools or folders. When the agent exits, the container is
    deleted. If the definition changed during the run, you're asked to approve it as

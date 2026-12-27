@@ -194,7 +194,7 @@ impl DevContainer {
         for (key, value) in &self.env {
             sandbox = sandbox.env(key, value);
         }
-        Ok(sandbox.env(CONFIG_ENV, paths::container_path(&self.config)?).setup(self.setup_script()?))
+        Ok(sandbox.env(CONFIG_ENV, paths::container_path(&self.config)?).setup(&self.setup_script()?))
     }
 
     /// Shell code running the lifecycle commands: the create commands (stopping the run if

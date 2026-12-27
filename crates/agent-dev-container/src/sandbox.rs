@@ -334,9 +334,10 @@ impl Sandbox {
         self
     }
 
-    /// Shell code run before the command (after `HOME`, `PATH`, tools and configs are set up).
-    pub(crate) fn setup(mut self, script: String) -> Self {
-        self.setup = script;
+    /// Shell code run before the command (after `HOME`, `PATH`, tools and configs are set up,
+    /// and the setup code added before).
+    pub(crate) fn setup(mut self, script: &str) -> Self {
+        self.setup += script;
         self
     }
 

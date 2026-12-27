@@ -7,7 +7,8 @@ subcommand `agent-dev-container <name>` with the shared options (`--config`, `--
 
 1. Add a template, `supported/<name>.devcontainer.json`: the `devcontainer.json` written to
    workspaces without one. It must install the agent's CLI, ideally with a feature that
-   installs it for `remoteUser` so the CLI can update itself.
+   installs it for `remoteUser` so the CLI can update itself. The template's features are
+   what a run suggests adding when a workspace's definition doesn't have the agent.
 2. Add `supported/<name>.rs` with a `Supported` const (see
    [`claude.rs`](../crates/agent-dev-container/src/supported/claude.rs) or
    [`copilot.rs`](../crates/agent-dev-container/src/supported/copilot.rs)):
