@@ -163,7 +163,8 @@ need to be on Windows, such as `node_modules` in the workspace:
 * Images are `agent-dev-container:<hash>`, so each change to a definition builds a new one.
   Only each definition file's current image is kept: older ones are removed from
   `%LOCALAPPDATA%\agent-dev-container\images\`, the `wslc` build store and MXC's store.
-  A definition not used for 30 days (or deleted) loses its image too. Images less than an
+  A definition not used for 30 days (or deleted) loses its image too; one in a WSL distro
+  isn't checked for deletion, so its image stays for the 30 days. Images less than an
   hour old are never removed. Removing images doesn't shrink a store's disk, so a store is
   deleted before a run once it passes 20 GB, and that run builds and imports its image
   again.

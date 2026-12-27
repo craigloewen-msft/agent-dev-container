@@ -3,7 +3,7 @@
 //! `%LOCALAPPDATA%\agent-dev-container\images\`, the `wslc` build store, and MXC's store.
 //!
 //! The index (`images\index.json`) records the current image of each definition file, and its
-//! last `--rebuild` ([`Rebuilt`]). Only the current images of definitions that still
+//! last `--rebuild` ([`Rebuilt`]). Only the current images of definitions that may still
 //! exist and were used in the last [`KEEP_DAYS`] days are kept ([`Retained`]); the rest are
 //! removed from all three places.
 //! MXC's store can only be reached through a live session, so it's pruned by each run
@@ -134,6 +134,14 @@ impl Index {
     }
 }
 
+/// Whether definition `config` may still exist: it's there, or its drive isn't. `\\` paths
+/// aren't checked, since checking one in `\\wsl.localhost` can be slow or start the distro.
+fn may_exist(config: &Path) -> bool {
+    config.as_os_str().as_encoded_bytes().starts_with(br"\\")
+        || config.try_exists().unwrap_or(true)
+        || !config.ancestors().last().is_some_and(Path::exists)
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -164,7 +172,7 @@ pub(crate) fn record(config: &Path, tag: &str, base: Option<&str>, rebuilt: Opti
     let path = dir.join("index.json");
     let mut index = read_index(&path);
     index.record(config, tag, base, rebuilt, now());
-    let retained = index.retain(now(), Path::is_file);
+    let retained = index.retain(now(), may_exist);
     // Written whole and renamed, so a reader never sees a partial index.
     let partial = dir.join(format!("index.{}.partial", std::process::id()));
     let text = serde_json::to_string_pretty(&index).expect("the index serializes") + "\n";
@@ -178,7 +186,7 @@ pub(crate) fn record(config: &Path, tag: &str, base: Option<&str>, rebuilt: Opti
 
 /// The images to keep, as the index says now.
 pub(crate) fn retained() -> Retained {
-    read_index(&images_dir().join("index.json")).retain(now(), Path::is_file)
+    read_index(&images_dir().join("index.json")).retain(now(), may_exist)
 }
 
 /// Removes the image tars not in `retained` (and leftovers of interrupted exports), and
@@ -518,5 +526,82 @@ fn remove_old_store() {
         let _ = std::fs::remove_dir_all(&old);
         let _ = std::fs::create_dir_all(data_dir());
         let _ = std::fs::write(&marker, "");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_definition_on_a_network_path_is_not_checked_but_expires() {
+        // Missing, as a check would find, but given as a `\\` path.
+        let missing = std::env::temp_dir().join("agent-dev-container-no-such-file.json");
+        let config = PathBuf::from(format!(r"\\?\{}", missing.display()));
+        assert!(!may_exist(&missing));
+        assert!(may_exist(&config));
+
+        let mut index = Index::default();
+        index.record(&config, "agent-dev-container:1", None, None, 0);
+        assert!(index.retain(KEEP_DAYS * 86_400, may_exist).keeps("agent-dev-container:1"));
+        assert!(!index.retain(KEEP_DAYS * 86_400 + 1, may_exist).keeps("agent-dev-container:1"));
+    }
+
+    /// Only a definition known to be deleted is dropped, not one that can't be reached now.
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_keeps_definitions_it_cannot_reach() {
+        const DATA: &str = "AGENT_DEV_CONTAINER_TEST_DATA";
+        // Runs in a child process with its own `LOCALAPPDATA`, away from the user's index.
+        let Some(data) = std::env::var_os(DATA).map(PathBuf::from) else {
+            let data = std::env::temp_dir().join(format!("agent-dev-container-test-{}", Rebuilt::now(None).stamp));
+            std::fs::create_dir_all(&data).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "images::tests::cleanup_keeps_definitions_it_cannot_reach", "--nocapture"])
+                .env(DATA, &data)
+                .env("LOCALAPPDATA", &data)
+                .output();
+            let _ = std::fs::remove_dir_all(&data);
+            let output = output.unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        assert!(images_dir().starts_with(&data));
+
+        let present = data.join("devcontainer.json");
+        std::fs::write(&present, "{}").unwrap();
+        // `ERROR_PATH_NOT_FOUND`: no drive has the letter.
+        let missing_drive = ('D'..='Z')
+            .rev()
+            .map(|letter| PathBuf::from(format!(r"{letter}:\")))
+            .find(|root| std::fs::metadata(root).is_err_and(|e| e.raw_os_error() == Some(3)))
+            .expect("an unused drive letter");
+        let definitions = [
+            ("present", present.clone(), true),
+            ("deleted", data.join("deleted.json"), false),
+            ("missing-drive", missing_drive.join(r"app\devcontainer.json"), true),
+            ("missing-distro", r"\\wsl.localhost\agent-dev-container-no-such-distro\devcontainer.json".into(), true),
+            ("missing-server", r"\\agent-dev-container-no-such-host.invalid\share\devcontainer.json".into(), true),
+        ];
+        let mut index = Index::default();
+        for (name, config, _) in &definitions {
+            index.record(config, &format!("{IMAGE_NAME}:{name}"), None, None, now());
+        }
+        std::fs::create_dir_all(images_dir()).unwrap();
+        std::fs::write(images_dir().join("index.json"), serde_json::to_string(&index).unwrap()).unwrap();
+
+        let kept = |retained: &Retained| {
+            let kept = definitions.iter().filter(|(name, ..)| retained.keeps(&format!("{IMAGE_NAME}:{name}")));
+            kept.map(|(name, ..)| *name).collect::<Vec<_>>()
+        };
+        let expected: Vec<_> = definitions.iter().filter(|(.., keep)| *keep).map(|(name, ..)| *name).collect();
+        let in_background = kept(&retained());
+        let at_start = kept(&record(&present, &format!("{IMAGE_NAME}:present"), None, None).unwrap());
+        assert_eq!((in_background, at_start), (expected.clone(), expected));
     }
 }
