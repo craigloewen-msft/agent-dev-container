@@ -14,8 +14,8 @@ container sees only the shared paths and the directories leading to them.
   D:\shared-lib` gives Claude `/mnt/d/shared-lib`.
 * The agent's **Windows config** is shared, with only its data writable (e.g. [Claude's](agents/claude.md#config)).
 * Nothing else on the host is visible. The container's network access is limited to a
-  hard-coded allowlist (Anthropic, GitHub and npm on port 443: `ALLOWED_HOSTS` and
-  `ALLOWED_RANGES` in `sandbox.rs`, enforced by MXC's
+  hard-coded allowlist (Anthropic, GitHub and npm on port 443: `ALLOWED_HOSTS`,
+  `ALLOWED_RANGES` and `GITHUB_RANGES` in `sandbox.rs`, enforced by MXC's
   filtering proxy, so only proxy-aware TCP clients such as curl, git over HTTPS and npm reach out,
   also when the run forwards ports; images let `sudo` keep the proxy variables), and no host
   environment variables, except ones the definition names with `${localEnv:X}`. A

@@ -102,12 +102,11 @@ const ALLOWED_HOSTS: &[&str] = &[
     "vsblob.vsassets.io",
 ];
 
-/// IPv4 ranges of the allowed hosts. MXC's proxy resolves names itself, and github.com and
-/// the npm feed proxy rotate between addresses, so a host can resolve differently in the
-/// container than it did on Windows when the run started. Anthropic's ranges are published at
-/// <https://platform.claude.com/docs/en/api/ip-addresses>. GitHub's are the IPv4 `web`, `api`
-/// and `git` ranges from <https://api.github.com/meta> (2026-11-29, collapsed); refresh them
-/// if git in the container fails with "CONNECT tunnel failed, response 403".
+/// IPv4 ranges of the allowed hosts, besides [`GITHUB_RANGES`]. MXC's proxy resolves names
+/// itself, and github.com and the npm feed proxy rotate between addresses, so a host can
+/// resolve differently in the container than it did on Windows when the run started.
+/// Anthropic's ranges are published at
+/// <https://platform.claude.com/docs/en/api/ip-addresses>.
 /// packagefeedproxy.microsoft.io's are the Azure Front Door blocks it rotates within, and
 /// those of the Azure Artifacts hosts it redirects package downloads to
 /// (`ms-feed-*.pkgs.visualstudio.com`, `*.vsblob.vsassets.io`, all on `bx-msedge.net`).
@@ -117,29 +116,42 @@ const ALLOWED_RANGES: &[&str] = &[
     "160.79.104.0/23", "153.61.224.0/22",
     // packagefeedproxy.microsoft.io, and the Azure Artifacts hosts it redirects to
     "150.171.109.0/24", "150.171.110.0/24", "150.171.73.0/24", "150.171.74.0/24",
-    // GitHub
-    "4.149.173.80/28", "4.158.254.48/28", "4.159.108.160/28", "4.159.197.192/28", "4.163.8.144/28",
-    "4.186.157.192/28", "4.187.247.160/28", "4.195.217.80/28", "4.196.32.112/28", "4.207.215.240/28",
-    "4.208.26.193/32", "4.208.26.197/32", "4.208.26.198/32", "4.208.26.200/32", "4.209.111.112/28",
-    "4.209.112.0/28", "4.225.11.194/32", "4.225.11.199/32", "4.225.11.200/31", "4.225.187.240/28",
-    "4.225.189.240/28", "4.228.31.144/31", "4.228.31.149/32", "4.228.31.150/32", "4.234.31.32/28",
-    "4.234.31.128/28", "4.234.47.112/28", "4.236.95.112/28", "4.237.22.34/32", "4.237.22.36/32", "4.237.22.38/32",
-    "4.237.22.40/32", "4.249.131.163/32", "4.249.131.164/32", "4.249.131.166/32", "20.6.7.16/28", "20.26.58.32/28",
-    "20.26.68.64/28", "20.26.156.210/32", "20.26.156.213/32", "20.26.156.214/31", "20.27.163.208/28",
-    "20.27.177.113/32", "20.27.177.116/32", "20.27.177.118/31", "20.29.134.17/32", "20.29.134.19/32",
-    "20.29.134.22/31", "20.64.190.224/28", "20.87.245.0/32", "20.87.245.2/32", "20.87.245.4/32", "20.87.245.6/32",
+];
+
+/// GitHub's IPv4 `web`, `api` and `git` ranges from <https://api.github.com/meta>
+/// (2026-12-27, collapsed), allowed like [`ALLOWED_RANGES`]. Refresh them if git in the
+/// container fails with "CONNECT tunnel failed, response 403"; to compare them with the
+/// published ones, run
+/// `cargo test -p agent-dev-container github_ranges_are_current -- --ignored`.
+#[rustfmt::skip]
+const GITHUB_RANGES: &[&str] = &[
+    "4.149.56.144/28", "4.149.173.80/28", "4.158.254.48/28", "4.159.108.160/28", "4.159.197.192/28",
+    "4.163.8.144/28", "4.186.157.192/28", "4.187.247.160/28", "4.195.217.80/28", "4.196.32.112/28",
+    "4.207.215.240/28", "4.208.26.193/32", "4.208.26.197/32", "4.208.26.198/32", "4.208.26.200/32",
+    "4.209.111.112/28", "4.209.112.0/28", "4.225.11.194/32", "4.225.11.199/32", "4.225.11.200/31",
+    "4.225.187.240/28", "4.225.189.240/28", "4.228.31.144/31", "4.228.31.149/32", "4.228.31.150/32",
+    "4.232.238.80/28", "4.232.238.192/27", "4.234.31.32/28", "4.234.31.128/28", "4.234.47.112/28",
+    "4.236.95.112/28", "4.237.22.34/32", "4.237.22.36/32", "4.237.22.38/32", "4.237.22.40/32",
+    "4.249.131.163/32", "4.249.131.164/32", "4.249.131.166/32", "9.235.28.112/28", "9.235.30.16/28",
+    "9.235.30.32/28", "9.235.83.0/28", "9.235.100.0/28", "20.6.7.16/28", "20.26.58.32/28", "20.26.68.64/28",
+    "20.26.156.210/32", "20.26.156.213/32", "20.26.156.214/31", "20.27.163.208/28", "20.27.177.113/32",
+    "20.27.177.116/32", "20.27.177.118/31", "20.29.134.17/32", "20.29.134.19/32", "20.29.134.22/31",
+    "20.64.190.224/28", "20.87.245.0/32", "20.87.245.2/32", "20.87.245.4/32", "20.87.245.6/32",
     "20.169.109.160/28", "20.172.24.160/28", "20.175.192.146/31", "20.175.192.149/32", "20.199.39.227/32",
     "20.199.39.228/32", "20.199.39.232/32", "20.200.245.244/31", "20.200.245.247/32", "20.200.245.248/32",
     "20.205.243.160/31", "20.205.243.166/32", "20.205.243.168/32", "20.207.73.81/32", "20.207.73.82/31",
-    "20.207.73.85/32", "20.208.89.80/28", "20.217.135.0/31", "20.217.135.4/31", "20.233.83.145/32",
-    "20.233.83.146/32", "20.233.83.148/31", "20.247.166.64/28", "20.250.119.67/32", "20.250.119.68/32",
-    "20.250.119.72/32", "20.254.76.112/28", "40.121.125.32/28", "40.121.125.128/26", "40.121.125.192/27",
-    "48.200.82.112/28", "48.202.10.80/28", "48.202.91.176/28", "48.202.248.38/31", "48.202.248.40/32",
-    "48.204.201.2/32", "48.204.201.5/32", "48.204.201.6/32", "57.155.223.240/28", "57.166.80.144/28",
-    "74.158.248.0/28", "74.161.79.192/28", "135.235.149.144/28", "140.82.112.0/20", "143.55.64.0/20",
-    "172.130.18.192/28", "172.130.45.112/28", "172.130.99.48/28", "172.130.153.16/28", "172.130.201.80/28",
-    "172.139.64.112/28", "172.182.252.130/32", "172.182.252.133/32", "172.182.252.135/32", "172.182.252.137/32",
-    "172.194.155.208/28", "172.194.218.192/28", "185.199.108.0/22", "192.30.252.0/22",
+    "20.207.73.85/32", "20.208.89.80/28", "20.208.91.0/28", "20.215.35.144/28", "20.215.35.160/27",
+    "20.215.35.192/27", "20.217.135.0/31", "20.217.135.4/31", "20.233.83.145/32", "20.233.83.146/32",
+    "20.233.83.148/31", "20.247.166.64/28", "20.250.119.67/32", "20.250.119.68/32", "20.250.119.72/32",
+    "20.254.76.112/28", "40.121.125.32/28", "40.121.125.128/26", "40.121.125.192/27", "48.200.82.112/28",
+    "48.202.10.80/28", "48.202.91.176/28", "48.202.248.38/31", "48.202.248.40/32", "48.204.201.2/32",
+    "48.204.201.5/32", "48.204.201.6/32", "57.155.223.240/28", "57.166.80.144/28", "74.158.248.0/28",
+    "74.161.57.176/28", "74.161.79.192/28", "134.33.86.160/28", "134.112.42.64/28", "134.112.58.144/28",
+    "134.112.58.160/27", "135.235.149.144/28", "140.82.112.0/20", "143.55.64.0/20", "172.130.18.192/28",
+    "172.130.45.112/28", "172.130.99.48/28", "172.130.153.16/28", "172.130.201.80/28", "172.131.120.80/28",
+    "172.134.53.0/28", "172.134.120.128/28", "172.139.64.112/28", "172.170.96.144/28", "172.182.252.130/32",
+    "172.182.252.133/32", "172.182.252.135/32", "172.182.252.137/32", "172.194.155.208/28",
+    "172.194.218.192/28", "172.213.77.160/28", "185.199.108.0/22", "192.30.252.0/22",
 ];
 
 /// Image bytes taken as MXC importing the image into a store that might have had it.
@@ -611,11 +623,11 @@ impl Sandbox {
     }
 }
 
-/// The IPv4 destinations the container can reach: [`ALLOWED_RANGES`], and the public
-/// addresses [`ALLOWED_HOSTS`] and `extra` hosts resolve to on Windows now (looked up in
-/// parallel; a host that doesn't resolve is left out).
+/// The IPv4 destinations the container can reach: [`ALLOWED_RANGES`], [`GITHUB_RANGES`], and
+/// the public addresses [`ALLOWED_HOSTS`] and `extra` hosts resolve to on Windows now (looked
+/// up in parallel; a host that doesn't resolve is left out).
 fn allowed_egress(extra: &[&'static str]) -> Vec<String> {
-    let mut cidrs: Vec<String> = ALLOWED_RANGES.iter().map(|&cidr| cidr.to_string()).collect();
+    let mut cidrs: Vec<String> = ALLOWED_RANGES.iter().chain(GITHUB_RANGES).map(|&cidr| cidr.to_string()).collect();
     let resolved: Vec<Ipv4Addr> = std::thread::scope(|scope| {
         let lookups: Vec<_> = ALLOWED_HOSTS
             .iter()
@@ -669,4 +681,96 @@ fn prelude(links: &[(String, String)], files: &[(String, String)]) -> Result<Str
         prelude += &crate::config::write_command(rel, contents)?;
     }
     Ok(prelude)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    /// An IPv4 range: its first address and prefix length.
+    type Range = (u32, u8);
+
+    fn parse(cidr: &str) -> Range {
+        let (address, prefix) = cidr.split_once('/').expect(cidr);
+        (address.parse::<Ipv4Addr>().expect(cidr).into(), prefix.parse().expect(cidr))
+    }
+
+    fn contains(outer: Range, inner: Range) -> bool {
+        outer.1 <= inner.1 && (outer.0 ^ inner.0).checked_shr(32 - u32::from(outer.1)).unwrap_or(0) == 0
+    }
+
+    /// The fewest ranges covering the same addresses: without those inside others, and with
+    /// adjacent halves joined.
+    fn collapse(ranges: impl IntoIterator<Item = Range>) -> BTreeSet<Range> {
+        let mut collapsed = BTreeSet::new();
+        for mut range in ranges {
+            if collapsed.iter().any(|&other| contains(other, range)) {
+                continue;
+            }
+            collapsed.retain(|&other| !contains(range, other));
+            while range.1 > 0 && collapsed.remove(&(range.0 ^ (1 << (32 - range.1)), range.1)) {
+                range = (range.0 & !(1 << (32 - range.1)), range.1 - 1);
+            }
+            collapsed.insert(range);
+        }
+        collapsed
+    }
+
+    #[test]
+    fn ranges_collapse() {
+        let collapsed = |cidrs: &[&str]| collapse(cidrs.iter().map(|cidr| parse(cidr)));
+        let expected = |cidrs: &[&str]| cidrs.iter().map(|cidr| parse(cidr)).collect::<BTreeSet<_>>();
+        // Halves join, repeatedly and in any order.
+        assert_eq!(collapsed(&["10.0.0.32/27", "10.0.0.16/28", "10.0.0.0/28"]), expected(&["10.0.0.0/26"]));
+        // Neighbors that aren't halves of one range don't.
+        let neighbors = ["10.0.0.16/28", "10.0.0.32/28"];
+        assert_eq!(collapsed(&neighbors), expected(&neighbors));
+        // Duplicates and ranges inside others go, whichever comes first.
+        assert_eq!(
+            collapsed(&["10.0.0.5/32", "10.0.0.0/24", "10.0.0.0/24", "10.0.0.9/32"]),
+            expected(&["10.0.0.0/24"])
+        );
+    }
+
+    /// Compares [`GITHUB_RANGES`] with the ranges GitHub publishes now. Run it with
+    /// `cargo test -p agent-dev-container github_ranges_are_current -- --ignored`.
+    #[test]
+    #[ignore = "needs the network"]
+    fn github_ranges_are_current() {
+        let mut response = crate::devcontainer::http_agent(Duration::from_secs(60))
+            .get("https://api.github.com/meta")
+            .call()
+            .expect("downloading GitHub's ranges");
+        let body = response.body_mut().read_to_string().expect("reading GitHub's ranges");
+        let meta: serde_json::Value = serde_json::from_str(&body).expect("parsing GitHub's ranges");
+        let published = collapse(["web", "api", "git"].into_iter().flat_map(|service| {
+            let cidrs = meta[service].as_array().unwrap_or_else(|| panic!("GitHub lists no {service} ranges"));
+            let cidrs = cidrs.iter().map(|cidr| cidr.as_str().expect("a range is a string"));
+            cidrs.filter(|cidr| !cidr.contains(':')).map(parse).collect::<Vec<_>>()
+        }));
+        assert!(!published.is_empty(), "GitHub lists no IPv4 ranges");
+
+        let allowed = collapse(GITHUB_RANGES.iter().map(|cidr| parse(cidr)));
+        // The ranges in `ranges` that `others` don't cover.
+        let uncovered = |ranges: &BTreeSet<Range>, others: &BTreeSet<Range>| -> Vec<String> {
+            ranges
+                .iter()
+                .filter(|&&range| !others.iter().any(|&other| contains(other, range)))
+                .map(|&(address, prefix)| format!("{}/{prefix}", Ipv4Addr::from(address)))
+                .collect()
+        };
+        // Stale ranges matter too: they may belong to someone else now.
+        let (missing, stale) = (uncovered(&published, &allowed), uncovered(&allowed, &published));
+        assert!(
+            missing.is_empty() && stale.is_empty(),
+            "{} of GitHub's {} ranges are missing:\n{}\n{} ranges are no longer GitHub's:\n{}",
+            missing.len(),
+            published.len(),
+            missing.join("\n"),
+            stale.len(),
+            stale.join("\n")
+        );
+    }
 }
