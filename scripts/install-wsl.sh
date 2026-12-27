@@ -30,7 +30,7 @@ warn() { printf '\033[33m[agent-dev-container] warning:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[31m[agent-dev-container] error:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,21p' "${BASH_SOURCE[0]}" 2>/dev/null | sed 's/^# \{0,1\}//' || true
+  sed -n '2,${/^#/!q;p}' "${BASH_SOURCE[0]}" 2>/dev/null | sed 's/^# \{0,1\}//' || true
   exit 0
 }
 
