@@ -51,12 +51,6 @@ fn stores_dir() -> PathBuf {
     data_dir().join("store")
 }
 
-/// The store MXC uses when it isn't given one, shared with other MXC users. agent-dev-container
-/// used it before it had its own, and removes it once.
-fn old_store_dir() -> PathBuf {
-    std::env::temp_dir().join("mxc-wslc-sessions")
-}
-
 fn images_dir() -> PathBuf {
     data_dir().join("images")
 }
@@ -344,12 +338,10 @@ pub(crate) struct Store {
 
 impl Store {
     /// Leases a store no other run holds: the first one with the most of `volumes` (the run's
-    /// named volumes, which live in a store), after removing the shared store
-    /// agent-dev-container used before (once). It's deleted first when its disk passed
+    /// named volumes, which live in a store). It's deleted first when its disk passed
     /// [`STORE_CAP`] (volumes included), and so are other unused stores not used for
     /// [`KEEP_DAYS`]; both are reported to `messages`.
     pub(crate) fn lease(messages: Option<&Messages>, volumes: &[&str]) -> Result<Store> {
-        remove_old_store();
         let root = stores_dir();
         std::fs::create_dir_all(&root).map_err(|e| Error::io(format!("creating {}", root.display()), e))?;
         let info = |text: String| {
@@ -411,9 +403,6 @@ impl Store {
         // up to a minute), and keeps the disk open meanwhile.
         if disk_in_use(&store.disk()) {
             return Ok(None);
-        }
-        if slot == 0 {
-            adopt_unslotted_disk(root, &store);
         }
         Ok(Some(store))
     }
@@ -479,21 +468,6 @@ fn disk_in_use(disk: &Path) -> bool {
     OpenOptions::new().read(true).share_mode(0).open(disk).is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
-/// Moves the disk of the single store agent-dev-container used before slots into
-/// `slot`, keeping its images, or deletes it when the slot has its own.
-fn adopt_unslotted_disk(root: &Path, slot: &Store) {
-    let old = root.join("storage.vhdx");
-    if !old.exists() || disk_in_use(&old) {
-        return;
-    }
-    if slot.disk().exists()
-        || std::fs::create_dir_all(&slot.dir).is_err()
-        || std::fs::rename(&old, slot.disk()).is_err()
-    {
-        let _ = std::fs::remove_file(&old);
-    }
-}
-
 /// Deletes the stores other than `leased` that no run holds and none used for
 /// [`KEEP_DAYS`]. Store 0 is kept: it's the one every run uses first.
 fn remove_unused_stores(root: &Path, leased: usize) {
@@ -507,25 +481,6 @@ fn remove_unused_stores(root: &Path, leased: usize) {
                 store.clear();
             }
         }
-    }
-}
-
-/// Deletes the store MXC uses when it isn't given one, which agent-dev-container used
-/// before it had its own, once. While a session holds it, that's retried next run.
-fn remove_old_store() {
-    let marker = data_dir().join("old-mxc-store-removed");
-    if marker.exists() {
-        return;
-    }
-    let old = old_store_dir();
-    let removed = match std::fs::remove_file(old.join("storage.vhdx")) {
-        Ok(()) => true,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    };
-    if removed {
-        let _ = std::fs::remove_dir_all(&old);
-        let _ = std::fs::create_dir_all(data_dir());
-        let _ = std::fs::write(&marker, "");
     }
 }
 
