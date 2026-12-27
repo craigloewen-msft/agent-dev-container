@@ -29,10 +29,18 @@ mod linux {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Command, ExitStatus, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const USAGE: &str =
         "usage: agent-dev-container-pty-shim [--cols N] [--rows N] [--term TERM] -- <command> [args...]";
+
+    /// Once the command has exited, the output counts as finished when nothing arrives for this long.
+    const QUIET: Duration = Duration::from_millis(50);
+    /// How long to wait for that quiet. After this, only output already in the terminal is taken.
+    const DRAIN_TIME: Duration = Duration::from_millis(250);
+    /// The most output to take after the command has exited, for a background process that never
+    /// lets the terminal run empty. A terminal holds about 20 KB, so the command's own output fits.
+    const DRAIN_BYTES: usize = 64 * 1024;
 
     struct Args {
         cols: u16,
@@ -123,13 +131,20 @@ mod linux {
         let mut out = io::stdout().lock();
         let mut buf = vec![0u8; 32 * 1024];
         let mut exited: Option<ExitStatus> = None;
-        loop {
+        let mut drain_until: Option<Instant> = None;
+        let mut drained = 0;
+        while drained < DRAIN_BYTES {
             if exited.is_none() {
                 exited = child.try_wait()?;
+                drain_until = exited.map(|_| Instant::now() + DRAIN_TIME);
             }
-            // Once the command has exited, keep draining until the terminal goes quiet.
-            let timeout_ms = if exited.is_some() { 50 } else { 100 };
-            match poll_readable(master_fd, timeout_ms)? {
+            // Once the command has exited, drain the terminal until it goes quiet. A background
+            // process can keep printing, so the wait is limited.
+            let timeout = match drain_until {
+                Some(end) => end.saturating_duration_since(Instant::now()).min(QUIET),
+                None => Duration::from_millis(100),
+            };
+            match poll_readable(master_fd, timeout.as_millis() as i32)? {
                 false if exited.is_some() => break,
                 false => continue,
                 true => {}
@@ -137,6 +152,9 @@ mod linux {
             match master.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
+                    if exited.is_some() {
+                        drained += n;
+                    }
                     if out.write_all(&buf[..n]).and_then(|_| out.flush()).is_err() {
                         hang_up(session);
                         break;
