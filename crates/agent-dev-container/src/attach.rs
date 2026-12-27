@@ -100,6 +100,11 @@ impl Drop for Record {
     }
 }
 
+/// Whether any recorded run is live.
+pub(crate) fn any_running() -> bool {
+    !live_runs(&runs_dir()).is_empty()
+}
+
 /// The live runs recorded in `dir`, newest first. Records of runs that ended are removed.
 fn live_runs(dir: &Path) -> Vec<Entry> {
     let Ok(files) = std::fs::read_dir(dir) else { return Vec::new() };

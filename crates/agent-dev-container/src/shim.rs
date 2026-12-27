@@ -4,10 +4,12 @@
 //! run time it is written to `%LOCALAPPDATA%\agent-dev-container\pty-shim\agent-dev-container-pty-shim-<hash>`,
 //! the directory is mounted read-only into the container, and the shim is started as the
 //! container's command, so any image gets a real terminal. The directory is the same for
-//! every agent-dev-container version (only the file name changes).
+//! every agent-dev-container version (only the file name changes). A shim's modification time is
+//! when a run last used it, so the ones of other versions can be removed ([`remove_old`]).
 
-use crate::{Error, Result};
+use crate::{attach, images, Error, Result};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 const SHIM: &[u8] = include_bytes!(env!("AGENT_DEV_CONTAINER_PTY_SHIM"));
 const SHIM_FILE_PREFIX: &str = "agent-dev-container-pty-shim";
@@ -18,11 +20,18 @@ pub(crate) fn dir() -> PathBuf {
     base.join("agent-dev-container").join("pty-shim")
 }
 
-/// Writes the embedded shim to [`dir`] (once per shim version) and returns its path.
+/// The name of the embedded shim's file.
+fn file_name() -> String {
+    format!("{SHIM_FILE_PREFIX}-{:016x}", fnv1a(SHIM))
+}
+
+/// Writes the embedded shim to [`dir`] (once per shim version), or marks it as used now, and
+/// returns its path.
 pub(crate) fn install() -> Result<PathBuf> {
     let dir = dir();
-    let path = dir.join(format!("{SHIM_FILE_PREFIX}-{:016x}", fnv1a(SHIM)));
+    let path = dir.join(file_name());
     if std::fs::metadata(&path).is_ok_and(|m| m.len() == SHIM.len() as u64) {
+        let _ = touch(&path);
         return Ok(path);
     }
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
@@ -36,6 +45,39 @@ pub(crate) fn install() -> Result<PathBuf> {
         }
     }
     Ok(path)
+}
+
+/// Sets `path`'s modification time to now. A container may have the file open, which rules out
+/// opening it for writing, so only its attributes are.
+fn touch(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    std::fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).open(path)?.set_modified(SystemTime::now())
+}
+
+/// Removes other versions' shims (and leftovers of interrupted writes) not used for
+/// [`images::KEEP_DAYS`], unless a run is live: its container may use one.
+pub(crate) fn remove_old() {
+    let Ok(entries) = std::fs::read_dir(dir()) else { return };
+    let unused = Duration::from_secs(images::KEEP_DAYS * 86_400);
+    let current = file_name();
+    let old: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(SHIM_FILE_PREFIX)
+                && name != current
+                && entry.metadata().is_ok_and(|meta| images::age(&meta) > unused)
+        })
+        .map(|entry| entry.path())
+        .collect();
+    if old.is_empty() || attach::any_running() {
+        return;
+    }
+    for path in old {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// A `sh -c` command line that runs `argv` on a pseudo-terminal of `cols`×`rows`, using

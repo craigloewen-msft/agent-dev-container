@@ -12,9 +12,9 @@ mod build;
 pub(crate) mod config;
 
 pub(crate) use approval::{Approvals, Checked, Source};
-pub(crate) use build::dockerfile_id;
 #[cfg(test)]
 pub(crate) use build::http_agent;
+pub(crate) use build::{dockerfile_id, remove_interrupted_builds};
 pub use config::Config;
 
 use crate::paths::{self, Access};

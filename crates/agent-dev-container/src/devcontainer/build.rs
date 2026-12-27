@@ -20,7 +20,7 @@
 
 use super::config::Config;
 use super::{BuildOptions, Messages};
-use crate::images::{Rebuilt, Store};
+use crate::images::{self, Rebuilt, Store};
 use crate::progress::{file_size, Bar};
 use crate::{Error, Result};
 use devcontainer_spec::{Feature, FeatureSource, ImageMetadata, Merged, OciReference};
@@ -149,7 +149,7 @@ pub(crate) fn image(config: &Config, features: &[Feature], options: &BuildOption
     let merged = devcontainer_spec::merge(&base_info.metadata, features, &config.spec);
     let users = merged.users(base_info.user.as_deref().unwrap_or_default());
 
-    let context = super::data_dir().join("builds").join(format!("{}-{}", std::process::id(), unique()));
+    let context = builds_dir().join(format!("{}-{}", std::process::id(), unique()));
     let _cleanup = RemoveOnDrop(context.clone());
     let dockerfile = devcontainer_spec::write_features_build(&context, base.tag(), features, &users)?;
     keep_proxy_for_sudo(&dockerfile, &users.remote)?;
@@ -619,7 +619,7 @@ impl Base {
         let mut file = path.clone();
         let mut _cleanup = None;
         if std::fs::read_to_string(path).ok().as_deref() != Some(build.text.as_str()) {
-            let dir = super::data_dir().join("builds").join(format!("{}-{}", std::process::id(), unique()));
+            let dir = builds_dir().join(format!("{}-{}", std::process::id(), unique()));
             std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
             _cleanup = Some(RemoveOnDrop(dir.clone()));
             file = dir.join("Dockerfile");
@@ -879,6 +879,22 @@ fn hash_dir(hash: &mut Sha256, root: &Path, dir: &Path) -> Result<()> {
 
 fn unique() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+/// Where builds have their contexts, each in a folder removed when the build ends.
+fn builds_dir() -> PathBuf {
+    super::data_dir().join("builds")
+}
+
+/// Removes the folders of builds that were interrupted: the ones older than a day, as newer
+/// ones may be of a build that's running.
+pub(crate) fn remove_interrupted_builds() {
+    let Ok(entries) = std::fs::read_dir(builds_dir()) else { return };
+    for entry in entries.flatten() {
+        if entry.metadata().is_ok_and(|m| m.is_dir() && images::age(&m) > Duration::from_secs(86_400)) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 struct RemoveOnDrop(PathBuf);

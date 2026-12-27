@@ -11,7 +11,7 @@
 use crate::devcontainer::{self, Approvals, BuildOptions, Checked, Config, DevContainer, Messages, Source};
 use crate::paths::Access;
 use crate::supported::Supported;
-use crate::{images, paths, Error, Result, Sandbox};
+use crate::{images, paths, shim, Error, Result, Sandbox};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -157,8 +157,11 @@ impl Agents {
 
     /// Records `dev_container`'s image as its definition's current one (and `rebuilt`, if it was
     /// just rebuilt), and removes the images no definition uses anymore: their tars now, and
-    /// from the `wslc` build store in the background. A failure only warns.
+    /// from the `wslc` build store in the background. A failure only warns. Interrupted builds
+    /// and old shims are removed too.
     fn prune(&self, dev_container: &DevContainer, rebuilt: Option<images::Rebuilt>) {
+        devcontainer::remove_interrupted_builds();
+        shim::remove_old();
         let base = Some(dev_container.base_image());
         let retained = match images::record(dev_container.config(), dev_container.image(), base, rebuilt) {
             Ok(retained) => retained,

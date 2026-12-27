@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// `agent-dev-container-base:<id>`.
 pub(crate) const IMAGE_NAME: &str = "agent-dev-container";
 /// Definitions not used for this long are forgotten, and their images removed.
-const KEEP_DAYS: u64 = 30;
+pub(crate) const KEEP_DAYS: u64 = 30;
 /// Images (and tars) younger than this are never removed: a concurrent run may have built
 /// one and not recorded it yet.
 const GRACE: Duration = Duration::from_secs(3600);
@@ -183,6 +183,11 @@ pub(crate) fn retained() -> Retained {
     read_index(&images_dir().join("index.json")).retain(now(), may_exist)
 }
 
+/// How long ago a file or folder was modified; zero if that's unknown.
+pub(crate) fn age(meta: &std::fs::Metadata) -> Duration {
+    meta.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default()
+}
+
 /// Removes the image tars not in `retained` (and leftovers of interrupted exports), and
 /// reports what that freed to `messages`.
 pub(crate) fn prune_tars(retained: &Retained, messages: &Messages) {
@@ -192,7 +197,7 @@ pub(crate) fn prune_tars(retained: &Retained, messages: &Messages) {
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else { continue };
-        let age = meta.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+        let age = age(&meta);
         let name = entry.file_name().to_string_lossy().into_owned();
         let stale = match name.rsplit_once('.') {
             Some((_, "partial")) => age > Duration::from_secs(86_400),
