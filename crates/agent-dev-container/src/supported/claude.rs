@@ -27,9 +27,11 @@ fn add_hint(hint: String, sandbox: Sandbox, args: Vec<String>) -> (Sandbox, Vec<
 }
 
 /// What Claude Code writes as it runs in `.claude` (folders end in `/`), including its sign-in
-/// refresh locks, folders it makes and removes. The rest (settings, `CLAUDE.md`, plugins,
+/// refresh locks, folders it makes and removes, and its update lock, which it can't update
+/// without replacing when a run left one behind. The rest (settings, `CLAUDE.md`, plugins,
 /// skills, commands, agents) is read-only in the container, since Claude Code on Windows runs
-/// or follows it.
+/// or follows it. So is `state/`: besides counters, it has the organization's cached settings
+/// and consent for hooks and plugins.
 const DATA: &[&str] = &[
     ".claude.json",
     ".credentials.json",
@@ -41,6 +43,7 @@ const DATA: &[&str] = &[
     ".cloud_sessions_oauth_refresh.lock.owner",
     ".design_oauth_refresh.lock/",
     ".design_oauth_refresh.lock.owner",
+    ".update.lock",
     "backups/",
     "cache/",
     "debug/",
@@ -128,4 +131,24 @@ fn mcp_servers(file: &Path) -> Snapshot {
         }
     }
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run that ends mid-update leaves `.update.lock` behind. Shared read-only, Claude Code
+    /// can't replace it, and `claude update` fails with "Another Claude process is updating".
+    #[test]
+    fn a_leftover_update_lock_is_writable_but_state_is_not() {
+        let dir = std::env::temp_dir().join(format!("agent-dev-container-update-lock-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        std::fs::write(dir.join(".update.lock"), "31").unwrap();
+        let prepared = HostConfig::dir(&dir).writable_only(DATA, SETTINGS, SETTINGS_ADVICE).prepare();
+        let _ = std::fs::remove_dir_all(&dir);
+        let readonly = prepared.unwrap().readonly;
+        let shared_readonly = |name: &str| readonly.iter().any(|path| Path::new(path).ends_with(name));
+        assert!(shared_readonly("state"), "state/ is writable in the container: {readonly:?}");
+        assert!(!shared_readonly(".update.lock"), ".update.lock is read-only in the container: {readonly:?}");
+    }
 }

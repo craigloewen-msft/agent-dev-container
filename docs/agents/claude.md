@@ -24,7 +24,7 @@ Windows or in any container, and every run, every agent and Claude on Windows us
   shared and linked into the container as `~/.claude` and `~/.claude.json`. Nothing is
   copied, merged or locked. A change on either side is visible on the other right away.
 * Only what Claude writes as it runs is **writable**: `.claude.json`, credentials, history,
-  sessions, projects, caches, its sign-in refresh locks and similar (`DATA` in
+  sessions, projects, caches, its sign-in refresh and update locks and similar (`DATA` in
   [`claude.rs`](../../crates/agent-dev-container/src/supported/claude.rs)). Every other
   entry in `.claude`, such as `settings.json`, `CLAUDE.md`, agents, commands, plugins and
   skills, is **read-only**: Claude on Windows runs or follows them (hooks, status line, MCP
@@ -54,6 +54,11 @@ Known issues:
   config describes the Windows install. Claude itself runs normally. After Claude updates
   itself in the container, `installMethod` in the shared `~/.claude.json` says `global`
   (npm), which `claude doctor` on Windows may then report.
+* `state/` in `.claude` is read-only too, because it has the organization's cached settings
+  and consent for hooks and plugins next to counters. So some counters and "don't ask
+  again" choices made in the container aren't saved. With some organization sign-ins,
+  Claude also locks a file there, and may not run the organization's commands if it can't
+  (not tested).
 
 ## Updates
 
