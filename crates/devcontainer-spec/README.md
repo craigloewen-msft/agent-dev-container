@@ -47,8 +47,9 @@ let dockerfile = write_features_build(&context_dir, base_image, &features, &user
   `Basename`s, `${localEnv:X[:default]}`, `${containerEnv:X}` (when merging),
   `${devcontainerId}`.
 * **Features:** OCI references (`ghcr.io/owner/features/x:1`, `@sha256:`), local folders;
-  options to env names; `installsAfter`, `dependsOn` and `overrideFeatureInstallOrder`
-  ordering; lifecycle commands and container settings.
+  options to env names, and which options a Feature doesn't have (`unknown_options`);
+  `installsAfter`, `dependsOn` and `overrideFeatureInstallOrder` ordering; lifecycle
+  commands and container settings.
 * **Merging:** image metadata, then Features, then the definition, per the spec.
 
 Not supported: Docker Compose definitions, tarball and legacy short Feature ids.

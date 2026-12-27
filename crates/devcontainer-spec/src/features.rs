@@ -46,6 +46,12 @@ impl FeatureMetadata {
         }
     }
 
+    /// The options `request` gives that the Feature doesn't have, so [`Feature::load`] ignores
+    /// them. Names are case-sensitive.
+    pub fn unknown_options(&self, request: &FeatureRequest) -> Vec<String> {
+        request.options.keys().filter(|name| !self.options.contains_key(*name)).cloned().collect()
+    }
+
     /// The container settings it asks for that a container engine may not offer:
     /// `mounts`, `privileged`, `capAdd`, `securityOpt`, `init`, `entrypoint`.
     pub fn container_settings(&self) -> Vec<&'static str> {
@@ -291,4 +297,32 @@ pub fn missing_dependencies(features: &[Feature], present: &[String]) -> Vec<(St
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The unknown options when a Feature with `options` is requested with `value`.
+    fn unknown(options: &str, value: &str) -> Vec<String> {
+        let metadata: FeatureMetadata =
+            crate::from_jsonc(&format!(r#"{{"id": "tool", "options": {options}}}"#)).unwrap();
+        let config: DevContainerConfig =
+            crate::from_jsonc(&format!(r#"{{"features": {{"./tool": {value}}}}}"#)).unwrap();
+        metadata.unknown_options(&config.feature_requests().unwrap()[0])
+    }
+
+    #[test]
+    fn options_the_feature_lacks_are_unknown() {
+        let options = r#"{"version": {"default": "latest"}, "nodeps": {"type": "boolean"}}"#;
+        assert_eq!(unknown(options, r#"{"verison": "1", "Version": "1", "nodeps": true}"#), ["Version", "verison"]);
+        assert!(unknown(options, r#"{"version": "1", "nodeps": true}"#).is_empty());
+        assert!(unknown(options, "{}").is_empty());
+    }
+
+    #[test]
+    fn a_version_string_is_unknown_without_a_version_option() {
+        assert!(unknown(r#"{"version": {}}"#, r#""1""#).is_empty());
+        assert_eq!(unknown("{}", r#""1""#), ["version"]);
+    }
 }

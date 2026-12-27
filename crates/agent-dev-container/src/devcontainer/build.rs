@@ -70,6 +70,20 @@ pub(crate) fn features(config: &Config, refresh: bool, messages: &Messages) -> R
             }
         };
         let feature = Feature::load(&request, &dir)?;
+        let unknown = feature.metadata.unknown_options(&request);
+        if !unknown.is_empty() {
+            let known: Vec<&str> = feature.metadata.options.keys().map(String::as_str).collect();
+            let has = if known.is_empty() {
+                "it has no options".into()
+            } else {
+                format!("its options are {}", known.join(", "))
+            };
+            messages.warn(&format!(
+                "Feature {} ignores unknown option(s) {}; {has}",
+                request.reference,
+                unknown.join(", ")
+            ));
+        }
         let ignored = feature.metadata.container_settings();
         if !ignored.is_empty() {
             messages.warn(&format!(
@@ -881,6 +895,52 @@ mod tests {
 
     fn rebuilt(stamp: &str, dockerfile: Option<&str>) -> Rebuilt {
         Rebuilt { stamp: stamp.into(), dockerfile: dockerfile.map(String::from) }
+    }
+
+    /// What [`features`] prints for local feature `./tool`, whose `devcontainer-feature.json` is
+    /// `metadata`, requested with `options`.
+    fn feature_messages(metadata: &str, options: &str) -> Vec<String> {
+        let workspace = std::env::temp_dir().join(format!("agent-dev-container-{}-{}", std::process::id(), unique()));
+        let _cleanup = RemoveOnDrop(workspace.clone());
+        let folder = workspace.join(".devcontainer");
+        std::fs::create_dir_all(folder.join("tool")).unwrap();
+        std::fs::write(folder.join("tool").join("devcontainer-feature.json"), metadata).unwrap();
+        let definition = format!(r#"{{"image": "base", "features": {{"./tool": {options}}}}}"#);
+        let config = Config::parse(&definition, &folder.join("devcontainer.json"), &workspace).unwrap();
+
+        let printed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = printed.clone();
+        let messages = Messages::new(move |m| sink.lock().unwrap().push(m.to_string()));
+        features(&config, false, &messages).unwrap();
+        let printed = printed.lock().unwrap().clone();
+        printed
+    }
+
+    const TOOL: &str = r#"{"id": "tool", "options": {
+        "version": {"type": "string", "default": "latest"},
+        "nodeps": {"type": "boolean"}
+    }}"#;
+
+    #[test]
+    fn unknown_feature_options_are_warned_about() {
+        let messages = feature_messages(TOOL, r#"{"verison": "1", "nodeps": true}"#);
+        assert_eq!(messages.len(), 1, "expected one warning about the option verison, got {messages:?}");
+        for expected in ["warning:", "./tool", "verison", "version", "nodeps"] {
+            assert!(messages[0].contains(expected), "{expected} is missing from {:?}", messages[0]);
+        }
+    }
+
+    #[test]
+    fn a_feature_without_options_says_so() {
+        let messages = feature_messages(r#"{"id": "tool"}"#, r#"{"a": "1", "b": "2"}"#);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        let expected = "Feature ./tool ignores unknown option(s) a, b; it has no options";
+        assert!(messages[0].ends_with(expected), "{messages:?}");
+    }
+
+    #[test]
+    fn known_feature_options_are_not_warned_about() {
+        assert_eq!(feature_messages(TOOL, r#"{"version": "1", "nodeps": true}"#), Vec::<String>::new());
     }
 
     #[test]

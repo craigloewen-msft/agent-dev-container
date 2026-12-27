@@ -101,7 +101,9 @@ Warned about and ignored: `initializeCommand` (never runs on the host), `runArgs
 `privileged`, `capAdd`, `securityOpt`, `init`, `portsAttributes`, other hosts' ports in
 `forwardPorts`, `workspaceMount`, a different
 `workspaceFolder`, volume mounts without a `source` (they'd be gone after every run), other
-mount types (`tmpfs`, ...), feature container settings. Compose definitions fail.
+mount types (`tmpfs`, ...), feature container settings, options a feature doesn't have (if a
+newer version of the feature has the option, `--rebuild` downloads the feature again).
+Compose definitions fail.
 Parsing, features and merging come from the [`devcontainer-spec`](../crates/devcontainer-spec)
 crate.
 
