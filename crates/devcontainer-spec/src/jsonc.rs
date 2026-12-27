@@ -5,8 +5,10 @@ pub fn from_jsonc<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
     serde_json::from_str(&strip_jsonc(text))
 }
 
-/// JSON with comments (`//`, `/* */`) and trailing commas → JSON. Line numbers are kept.
+/// JSON with comments (`//`, `/* */`) and trailing commas → JSON. A leading byte order mark
+/// is dropped. Line numbers are kept.
 pub fn strip_jsonc(text: &str) -> String {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
