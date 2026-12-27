@@ -24,12 +24,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 /// Folders not searched for repositories: dependencies and build output.
 const SKIPPED: &[&str] = &["node_modules", "target", ".venv", "venv", "__pycache__"];
 const MAX_DEPTH: usize = 12;
 const MAX_FOLDERS: usize = 100_000;
+/// How many `git` processes run at once.
+const MAX_GIT: usize = 8;
 
 /// A folder's entries: name, size and modified time.
 type Listing = BTreeMap<String, (u64, Option<SystemTime>)>;
@@ -52,9 +55,9 @@ pub(crate) struct Guard {
 pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Messages>) -> Guard {
     let roots: Vec<PathBuf> = readwrite.iter().map(PathBuf::from).collect();
     let repos = find(&roots);
-    let hooks = repos
-        .iter()
-        .filter_map(|dot_git| hooks_path(dot_git))
+    let hooks = hooks_paths(&repos)
+        .into_iter()
+        .flatten()
         .filter(|folder| roots.iter().any(|r| folder.starts_with(r)))
         .map(|folder| {
             let listing = listing(&folder);
@@ -270,6 +273,26 @@ fn find(roots: &[PathBuf]) -> Vec<PathBuf> {
     found
 }
 
+/// Each repository's [`hooks_path`], in the order of `repos`. Looked up in parallel, up to
+/// [`MAX_GIT`] at once, since each launches `git`.
+fn hooks_paths(repos: &[PathBuf]) -> Vec<Option<PathBuf>> {
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut found = Vec::new();
+        while let Some((i, dot_git)) = repos.iter().enumerate().nth(next.fetch_add(1, Ordering::Relaxed)) {
+            found.push((i, hooks_path(dot_git)));
+        }
+        found
+    };
+    let mut found: Vec<(usize, Option<PathBuf>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..MAX_GIT.min(repos.len())).map(|_| scope.spawn(worker)).collect();
+        // A panic is passed on, so no hooks folder is silently left unchecked.
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    });
+    found.sort_unstable_by_key(|(i, _)| *i);
+    found.into_iter().map(|(_, folder)| folder).collect()
+}
+
 /// The repository's `core.hooksPath` folder, if it sets one.
 fn hooks_path(dot_git: &Path) -> Option<PathBuf> {
     let work_tree = dot_git.parent()?;
@@ -293,4 +316,33 @@ fn listing(folder: &Path) -> Listing {
             Some((e.file_name().to_string_lossy().into_owned(), (meta.len(), meta.modified().ok())))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hooks_paths_are_in_the_order_of_the_repositories() {
+        let root = std::env::temp_dir().join(format!("agent-dev-container-guard-{}", std::process::id()));
+        let repos: Vec<PathBuf> = (0..MAX_GIT * 2 + 1).map(|i| root.join(i.to_string()).join(".git")).collect();
+        for (i, dot_git) in repos.iter().enumerate() {
+            // One doesn't exist, so git fails there.
+            if i == 3 {
+                continue;
+            }
+            // The least git takes for a repository; `git init` for each is slow.
+            fs::create_dir_all(dot_git.join("objects")).unwrap();
+            fs::create_dir_all(dot_git.join("refs")).unwrap();
+            fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            fs::write(dot_git.join("config"), format!("[core]\n\thooksPath = .hooks-{i}\n")).unwrap();
+        }
+
+        // Not the folders written above: git's environment can override them.
+        let expected: Vec<_> = repos.iter().map(|dot_git| hooks_path(dot_git)).collect();
+        let found = hooks_paths(&repos);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(found, expected);
+        assert_eq!(hooks_paths(&[]), Vec::new());
+    }
 }
