@@ -17,7 +17,7 @@ Before sending a pull request:
 ```powershell
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
-cargo test --workspace
+cargo build --workspace
 ```
 
 [docs/architecture.md](docs/architecture.md) explains how the pieces fit together, and

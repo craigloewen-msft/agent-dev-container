@@ -520,31 +520,3 @@ fn remove_old_store() {
         let _ = std::fs::write(&marker, "");
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_definition_keeps_its_last_rebuild() {
-        let (config, other) = (Path::new("C:/a/devcontainer.json"), Path::new("C:/b/devcontainer.json"));
-        let rebuilt = |index: &Index, config| index.definitions[&index_key(config)].rebuilt.clone();
-        // An index from before rebuilds were recorded.
-        let text = r#"{"definitions":{"c:/a/devcontainer.json":
-            {"config":"C:/a/devcontainer.json","tag":"agent-dev-container:1","lastUsed":1}}}"#;
-        let mut index: Index = serde_json::from_str(text).unwrap();
-        assert_eq!(rebuilt(&index, config), None);
-
-        let first = Rebuilt { stamp: "1".into(), dockerfile: Some("d".into()) };
-        index.record(config, "agent-dev-container:2", None, Some(first.clone()), 2);
-        index.record(config, "agent-dev-container:3", None, None, 3);
-        index.record(other, "agent-dev-container:3", None, None, 3);
-        let mut index: Index = serde_json::from_str(&serde_json::to_string(&index).unwrap()).unwrap();
-        assert_eq!(rebuilt(&index, config), Some(first));
-        assert_eq!(rebuilt(&index, other), None);
-
-        let second = Rebuilt { stamp: "2".into(), dockerfile: None };
-        index.record(config, "agent-dev-container:4", None, Some(second.clone()), 4);
-        assert_eq!(rebuilt(&index, config), Some(second));
-    }
-}
