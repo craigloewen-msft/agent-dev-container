@@ -2,12 +2,16 @@
 //!
 //! ```text
 //! agent-dev-container-pty-shim [--cols N] [--rows N] [--term TERM] -- <command> [args...]
+//! agent-dev-container-pty-shim --attach -- <command> [args...]
 //! ```
 //!
 //! stdin carries [`agent_dev_container_protocol`] frames (keystrokes, resizes, end of input); if it
 //! closes without an EOF frame the host is gone and the session is hung up. stdout is the
 //! raw terminal output, and the exit code is the command's (`128 + signal` if it was killed).
 //! Diagnostics go to stderr.
+//!
+//! With `--attach` it becomes the command instead, on the terminal or pipes it was given, with
+//! the environment of the container's first process.
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -23,16 +27,20 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use agent_dev_container_protocol::{read_frame, Frame};
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
     const USAGE: &str =
-        "usage: agent-dev-container-pty-shim [--cols N] [--rows N] [--term TERM] -- <command> [args...]";
+        "usage: agent-dev-container-pty-shim [--attach | [--cols N] [--rows N] [--term TERM]] -- <command> [args...]";
+
+    /// Variables of the container's first process that describe it rather than the run.
+    const NOT_INHERITED: &[&[u8]] = &[b"PWD", b"OLDPWD", b"SHLVL", b"_", b"TERM"];
 
     /// Once the command has exited, the output counts as finished when nothing arrives for this long.
     const QUIET: Duration = Duration::from_millis(50);
@@ -43,6 +51,7 @@ mod linux {
     const DRAIN_BYTES: usize = 64 * 1024;
 
     struct Args {
+        attach: bool,
         cols: u16,
         rows: u16,
         term: String,
@@ -50,13 +59,14 @@ mod linux {
     }
 
     fn parse_args() -> Result<Args, String> {
-        let mut args = Args { cols: 80, rows: 24, term: "xterm-256color".into(), command: Vec::new() };
+        let mut args = Args { attach: false, cols: 80, rows: 24, term: "xterm-256color".into(), command: Vec::new() };
         let mut it = std::env::args_os().skip(1);
         while let Some(a) = it.next() {
             let flag = a.to_string_lossy().into_owned();
             let mut value =
                 || it.next().map(|v| v.to_string_lossy().into_owned()).ok_or_else(|| format!("{flag} needs a value"));
             match flag.as_str() {
+                "--attach" => args.attach = true,
                 "--cols" => args.cols = value()?.parse().map_err(|_| "bad --cols")?,
                 "--rows" => args.rows = value()?.parse().map_err(|_| "bad --rows")?,
                 "--term" => args.term = value()?,
@@ -81,12 +91,39 @@ mod linux {
                 return 2;
             }
         };
-        match run_with(args) {
+        let result = if args.attach { attach(&args.command) } else { run_with(args) };
+        match result {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("agent-dev-container-pty-shim: {e}");
                 1
             }
+        }
+    }
+
+    /// Becomes `command`, so this only returns when that fails.
+    fn attach(command: &[OsString]) -> io::Result<i32> {
+        let environ = std::fs::read("/proc/1/environ")
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot read the container's environment: {e}")))?;
+        let mut cmd = Command::new(&command[0]);
+        cmd.args(&command[1..]);
+        for pair in environ.split(|&b| b == 0) {
+            let Some(end) = pair.iter().position(|&b| b == b'=') else { continue };
+            let (key, value) = (&pair[..end], &pair[end + 1..]);
+            if !key.is_empty() && !NOT_INHERITED.contains(&key) {
+                cmd.env(OsStr::from_bytes(key), OsStr::from_bytes(value));
+            }
+        }
+        Ok(cannot_start(&command[0], &cmd.exec()))
+    }
+
+    /// Reports that `program` can't be started, and returns the exit code a shell gives for it.
+    fn cannot_start(program: &OsStr, e: &io::Error) -> i32 {
+        eprintln!("agent-dev-container-pty-shim: cannot start {program:?}: {e}");
+        if e.kind() == io::ErrorKind::NotFound {
+            127
+        } else {
+            126
         }
     }
 
@@ -113,10 +150,7 @@ mod linux {
         }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => {
-                eprintln!("agent-dev-container-pty-shim: cannot start {:?}: {e}", args.command[0]);
-                return Ok(if e.kind() == io::ErrorKind::NotFound { 127 } else { 126 });
-            }
+            Err(e) => return Ok(cannot_start(&args.command[0], &e)),
         };
         // Close our copies of the slave so reads on the master report EIO once the
         // command's side of the terminal is gone.

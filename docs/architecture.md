@@ -13,6 +13,8 @@ run time agent-dev-container writes it to `%LOCALAPPDATA%\agent-dev-container\pt
 mounts that folder read-only and starts the agent through it. Images need nothing special,
 just `/bin/sh`. The shim runs the agent on a pseudo-terminal and uses a small framing
 protocol over MXC's stdin and stdout pipes: `DATA`, `RESIZE{cols,rows}` and `EOF`.
+`--attach` starts its shell through the shim too, which gives it the run's environment inside
+the container, so attaching puts none of it on a Windows command line.
 
 | Crate | What it is |
 |---|---|

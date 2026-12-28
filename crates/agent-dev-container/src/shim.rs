@@ -82,20 +82,29 @@ pub(crate) fn remove_old() {
 
 /// A `sh -c` command line that runs `argv` on a pseudo-terminal of `cols`×`rows`, using
 /// the shim at host path `shim` (inside the mounted [`dir`]).
-///
-/// Mounted host files may lack the exec bit, so the shim is copied to `/tmp` first when
-/// it isn't directly executable.
 pub(crate) fn command<S: AsRef<str>>(shim: &Path, argv: &[S], cols: u16, rows: u16, term: &str) -> Result<String> {
     if argv.is_empty() {
         return Err(Error::Config("the command to run is empty".into()));
     }
-    let shim = quote(&crate::paths::container_path(shim)?);
     let argv: Vec<String> = argv.iter().map(|a| quote(a.as_ref())).collect();
+    start(shim, &format!("--cols {cols} --rows {rows} --term {} -- {}", quote(term), argv.join(" ")))
+}
+
+/// A `sh -c` script that runs its arguments with the environment of the container's first
+/// process, using the shim at host path `shim`.
+pub(crate) fn attach_script(shim: &Path) -> Result<String> {
+    start(shim, "--attach -- \"$@\"")
+}
+
+/// Shell code that becomes the shim at host path `shim`, with `args` (shell code too).
+///
+/// Mounted host files may lack the exec bit, so the shim is copied to `/tmp` first when
+/// it isn't directly executable.
+fn start(shim: &Path, args: &str) -> Result<String> {
+    let shim = quote(&crate::paths::container_path(shim)?);
     Ok(format!(
         "s={shim}; if [ ! -x \"$s\" ]; then t=/tmp/.agent-dev-container-pty-shim-$$ && cp \"$s\" \"$t\" && chmod 755 \"$t\" && s=\"$t\"; fi; \
-         exec \"$s\" --cols {cols} --rows {rows} --term {} -- {}",
-        quote(term),
-        argv.join(" "),
+         exec \"$s\" {args}"
     ))
 }
 

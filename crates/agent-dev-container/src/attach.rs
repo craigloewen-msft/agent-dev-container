@@ -9,13 +9,15 @@
 //! run finds it) and starts the container user's shell (from `/etc/passwd`, else `bash`, else
 //! `sh`) in it with `wslc --session <session> exec`, with a TTY when this is a terminal. MXC
 //! sets the run's environment (proxy, git and config variables, `HOME`) only on the
-//! container's command, so it's read from the container's first process (`/proc/1/environ`,
-//! the PTY shim) and passed on. The shell starts in the current folder when it's in the
-//! workspace, else in the workspace. Exiting it leaves the run alone; when the run ends, its
-//! container is deleted, attached shells included.
+//! container's command, so the shell is started through the PTY shim, which copies it from the
+//! container's first process. The environment can hold secrets and the container controls it, so
+//! it must not pass through Windows: other programs can read a command line, and variables such
+//! as `PATH` would change which `wslc.exe` runs. The shell starts in the current folder when
+//! it's in the workspace, else in the workspace. Exiting it leaves the run alone; when the run
+//! ends, its container is deleted, attached shells included.
 
 use crate::devcontainer::{data_dir, Config};
-use crate::{paths, Error, Result};
+use crate::{paths, shim, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::IsTerminal;
@@ -25,9 +27,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `TERM` for an attached shell with a TTY, as for runs.
 const TERM: &str = "xterm-256color";
-
-/// Variables of the container's first process that describe it rather than the run.
-const NOT_INHERITED: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_", "TERM"];
 
 /// Runs the shell, in the container: `$1` is the folder to start in, `$2` the one to fall back
 /// to, the rest the shell's arguments.
@@ -183,15 +182,6 @@ fn workload(list: &str) -> Option<String> {
     running.iter().find(|c| c.names.ends_with("-workload")).or(running.first()).map(|c| c.names.clone())
 }
 
-/// `KEY=value` pairs of a `/proc/PID/environ`, without those in [`NOT_INHERITED`].
-fn environment(environ: &str) -> Vec<String> {
-    environ
-        .split('\0')
-        .filter(|pair| pair.split_once('=').is_some_and(|(key, _)| !key.is_empty() && !NOT_INHERITED.contains(&key)))
-        .map(str::to_string)
-        .collect()
-}
-
 /// Starts a shell, with `args`, in the running dev container of `agent` for host folder `cwd`,
 /// and returns its exit code. See the [module](self) docs.
 pub(crate) fn attach(agent: &str, cwd: &Path, args: &[String], log: impl Fn(&str)) -> Result<i32> {
@@ -218,14 +208,8 @@ pub(crate) fn attach(agent: &str, cwd: &Path, args: &[String], log: impl Fn(&str
     let container = workload(&list).ok_or_else(|| {
         Error::Attach(format!("the dev container for {workspace_host} isn't running yet (or anymore); try again"))
     })?;
-    let environ = output(
-        {
-            let mut c = wslc(&run.session);
-            c.args(["exec", &container, "cat", "/proc/1/environ"]);
-            c
-        },
-        "reading the dev container's environment",
-    )?;
+    // The run mounted the shim's folder, maybe with another version's shim in it.
+    let start_in_run = shim::attach_script(&shim::install()?)?;
 
     let start = if paths::is_within(&workspace, &cwd) { &cwd } else { &workspace };
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -234,11 +218,9 @@ pub(crate) fn attach(agent: &str, cwd: &Path, args: &[String], log: impl Fn(&str
     if tty {
         command.args(["-t", "-e", &format!("TERM={TERM}")]);
     }
-    for pair in environment(&environ) {
-        command.args(["-e", &pair]);
-    }
     command
-        .args([&container, "sh", "-c", SHELL_SCRIPT, "agent-dev-container"])
+        .args([&container, "sh", "-c", &start_in_run, "agent-dev-container"])
+        .args(["sh", "-c", SHELL_SCRIPT, "agent-dev-container"])
         .args([paths::container_path(start)?, paths::container_path(&workspace)?])
         .args(args);
     log(&format!(
