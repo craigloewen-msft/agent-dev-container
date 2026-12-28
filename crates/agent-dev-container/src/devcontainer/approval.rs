@@ -16,6 +16,7 @@
 use super::config::Config;
 use super::inputs::{self, Input};
 use super::Messages;
+use crate::files::write_whole;
 use crate::paths::{self, Access};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -194,16 +195,10 @@ impl Approvals {
         let approved_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let approved = Approved { source: source.clone(), approved_at };
         let text = serde_json::to_string_pretty(&approved).expect("approvals serialize") + "\n";
-        // Write and rename, so a concurrent run never reads a partial file.
         let path = self.path(&source.config);
         let folder = path.with_extension("");
         let kept = keep_files(source, &folder)?;
-        let partial = path.with_extension(format!("{}.partial", std::process::id()));
-        std::fs::write(&partial, text).map_err(|e| Error::io(format!("writing {}", partial.display()), e))?;
-        std::fs::rename(&partial, &path).map_err(|e| {
-            let _ = std::fs::remove_file(&partial);
-            Error::io(format!("writing {}", path.display()), e)
-        })?;
+        write_whole(&path, text)?;
         // The files of the version it replaces.
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             if !entry.file_name().to_str().is_some_and(|name| kept.contains(name)) {

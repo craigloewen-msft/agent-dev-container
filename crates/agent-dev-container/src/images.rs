@@ -21,6 +21,7 @@
 //! Everything here is best effort: a failure never stops a run.
 
 use crate::devcontainer::{data_dir, Messages};
+use crate::files::write_whole;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -167,14 +168,8 @@ pub(crate) fn record(config: &Path, tag: &str, base: Option<&str>, rebuilt: Opti
     let mut index = read_index(&path);
     index.record(config, tag, base, rebuilt, now());
     let retained = index.retain(now(), may_exist);
-    // Written whole and renamed, so a reader never sees a partial index.
-    let partial = dir.join(format!("index.{}.partial", std::process::id()));
     let text = serde_json::to_string_pretty(&index).expect("the index serializes") + "\n";
-    std::fs::write(&partial, text).map_err(|e| Error::io(format!("writing {}", partial.display()), e))?;
-    std::fs::rename(&partial, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&partial);
-        Error::io(format!("writing {}", path.display()), e)
-    })?;
+    write_whole(&path, text)?;
     Ok(retained)
 }
 
@@ -275,18 +270,14 @@ fn read_store_list(dir: &Path) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-/// Changes the images store folder `dir` lists, writing the list whole and renaming it, so a
-/// reader never sees a partial one.
+/// Changes the images store folder `dir` lists.
 fn update_store_list(dir: &Path, change: impl FnOnce(&mut HashSet<String>)) {
     let mut tags = read_store_list(dir);
     change(&mut tags);
     let mut tags: Vec<String> = tags.into_iter().collect();
     tags.sort();
-    let partial = dir.join(format!("{STORE_LIST}.{}.partial", std::process::id()));
     let text: String = tags.iter().map(|t| format!("{t}\n")).collect();
-    if std::fs::write(&partial, text).is_err() || std::fs::rename(&partial, dir.join(STORE_LIST)).is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
+    let _ = write_whole(&dir.join(STORE_LIST), text);
 }
 
 /// The images in `wslc image list --format json` output (an object per line) that are

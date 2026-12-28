@@ -22,6 +22,7 @@
 use super::config::Config;
 use super::inputs::Input;
 use super::{BuildOptions, Messages};
+use crate::files::write_whole;
 use crate::images::{self, Rebuilt, Store};
 use crate::progress::{file_size, Bar};
 use crate::{Error, Result};
@@ -512,19 +513,12 @@ fn sidecar_path(tag: &str) -> PathBuf {
     images_dir().join(format!("{}.json", tag.rsplit(':').next().unwrap_or(tag)))
 }
 
-/// Writes `image`'s sidecar ([`sidecar_path`]) under a unique name and renames it, so a
-/// concurrent run never reads a partial one.
+/// Writes `image`'s sidecar ([`sidecar_path`]).
 fn write_sidecar(image: &Image) -> Result<()> {
-    let sidecar = sidecar_path(&image.tag);
     let dir = images_dir();
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
-    let partial = sidecar.with_extension(format!("{}.{}.partial", std::process::id(), unique()));
     let text = serde_json::to_string_pretty(image).expect("images serialize");
-    std::fs::write(&partial, text).map_err(|e| Error::io(format!("writing {}", partial.display()), e))?;
-    std::fs::rename(&partial, &sidecar).map_err(|e| {
-        let _ = std::fs::remove_file(&partial);
-        Error::io(format!("writing {}", sidecar.display()), e)
-    })
+    write_whole(&sidecar_path(&image.tag), text)
 }
 
 /// The image a dev container's image is built on.

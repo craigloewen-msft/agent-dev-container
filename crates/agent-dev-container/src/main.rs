@@ -39,6 +39,7 @@ mod config;
 mod console;
 mod devcontainer;
 mod error;
+mod files;
 mod git;
 mod guard;
 mod images;
