@@ -85,6 +85,17 @@ are. So the version that runs is always one you approved:
 * If the workspace or a read-write mount contains `%LOCALAPPDATA%\agent-dev-container`,
   the agent could approve its own changes, and you're warned.
 
+### What the build can read
+
+The limits in [folder-access.md](folder-access.md) are for the container the agent runs in, not
+for the image build. The definition is yours and you approve it, so its build may read any host
+file it points to: a build context or local feature outside the workspace, and what links in a
+local feature lead to. It can also use the network. The agent can read what ends up in the image,
+so check what the build reads before you approve a definition you didn't write.
+
+A downloaded feature is someone else's files, and the review doesn't show them. So one with a
+link that could lead out of its own folder is refused when it's downloaded.
+
 ## Supported definition
 
 | Property | On MXC |

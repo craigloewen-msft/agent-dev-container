@@ -4,6 +4,9 @@ Nothing on the host is visible to the container unless it's shared. A shared pat
 at its WSL location (`C:\src\my-project` → `/mnt/c/src/my-project`). Under `/mnt` the
 container sees only the shared paths and the directories leading to them.
 
+This is about the running container. The image build isn't limited this way: see
+[What the build can read](devcontainers.md#what-the-build-can-read).
+
 * The **workspace** (see [devcontainers.md](devcontainers.md)) is shared read-write, and
   the agent starts in the current folder at its WSL path.
 * The definition's **bind mounts** are shared too:

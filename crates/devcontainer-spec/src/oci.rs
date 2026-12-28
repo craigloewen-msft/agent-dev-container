@@ -9,7 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path};
 
 const MANIFEST_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
 /// Features are small; this only stops a misbehaving registry.
@@ -41,9 +41,10 @@ pub fn download_feature(agent: &ureq::Agent, reference: &OciReference) -> Result
 }
 
 /// Unpacks Feature `tarball` into `dir` (replacing it). `dir` only appears once it's
-/// complete.
+/// complete. A Feature with a link that could lead out of its folder is refused.
 pub fn unpack_feature(reference: &OciReference, tarball: &[u8], dir: &Path) -> Result<()> {
     let fail = |message: String| Error::Fetch { reference: reference.to_string(), message };
+    check_links(tarball).map_err(fail)?;
     let parent = dir.parent().ok_or_else(|| fail(format!("{} has no parent folder", dir.display())))?;
     std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
@@ -63,6 +64,22 @@ pub fn unpack_feature(reference: &OciReference, tarball: &[u8], dir: &Path) -> R
     }
     let _ = std::fs::remove_dir_all(dir);
     std::fs::rename(&partial, dir).map_err(|e| Error::io(format!("saving {}", dir.display()), e))
+}
+
+/// Fails if a link in `tarball` has a target that isn't simply a path down from where it is.
+/// `..` is refused even when it stays inside, because a hard link to a symbolic link moves it to
+/// another folder. Only the paths are looked at, so no target is opened.
+fn check_links(tarball: &[u8]) -> std::result::Result<(), String> {
+    let unreadable = |e: std::io::Error| format!("unpacking: {e}");
+    for entry in tar::Archive::new(tarball).entries().map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        let Some(target) = entry.link_name().map_err(unreadable)? else { continue };
+        if !target.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir)) {
+            let path = entry.path().map_err(unreadable)?;
+            return Err(format!("its link {} to {} may lead out of its folder", path.display(), target.display()));
+        }
+    }
+    Ok(())
 }
 
 /// GETs `url` from a registry, getting an anonymous bearer token when it asks for one.

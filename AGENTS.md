@@ -2,6 +2,20 @@
 
 [docs/architecture.md](docs/architecture.md) explains how the pieces fit together.
 
+## What is trusted
+
+The sandbox is for the **run**: what the agent's container can see and reach. The **image build
+is not sandboxed**, on purpose. The user owns the definition and approves it before it's used,
+so its build may read any host file it points to (a build context or local feature outside the
+workspace, links in them) and use the network. That is not an isolation bug: don't add limits or
+tests for it.
+
+What still holds:
+
+- Nothing is built from a definition that isn't approved, and the agent can't approve one.
+- What others wrote, such as a downloaded feature's archive, doesn't get to choose host files:
+  the user approved using it, but the review doesn't show what's in it.
+
 ## Commands
 
 ```powershell
