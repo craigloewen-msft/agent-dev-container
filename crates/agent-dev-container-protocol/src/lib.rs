@@ -109,43 +109,6 @@ impl From<DecodeError> for io::Error {
     }
 }
 
-/// Incremental decoder: feed it bytes as they arrive, pull frames out.
-#[derive(Debug, Default)]
-pub struct Decoder {
-    buf: Vec<u8>,
-}
-
-impl Decoder {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Buffers newly received bytes.
-    pub fn push(&mut self, bytes: &[u8]) {
-        self.buf.extend_from_slice(bytes);
-    }
-
-    /// Returns the next complete frame, or `Ok(None)` if more bytes are needed.
-    pub fn next_frame(&mut self) -> Result<Option<Frame>, DecodeError> {
-        if self.buf.len() < HEADER_LEN {
-            return Ok(None);
-        }
-        let kind = self.buf[0];
-        let len = u32::from_le_bytes(self.buf[1..HEADER_LEN].try_into().unwrap()) as usize;
-        validate(kind, len)?;
-        if self.buf.len() < HEADER_LEN + len {
-            return Ok(None);
-        }
-        let payload: Vec<u8> = self.buf.drain(..HEADER_LEN + len).skip(HEADER_LEN).collect();
-        Ok(Some(build(kind, payload)))
-    }
-
-    /// Bytes buffered but not yet returned as a frame.
-    pub fn pending(&self) -> usize {
-        self.buf.len()
-    }
-}
-
 /// Reads one frame from a blocking reader. Returns `Ok(None)` on a clean end of stream
 /// (no partial frame buffered).
 pub fn read_frame<R: Read + ?Sized>(r: &mut R) -> io::Result<Option<Frame>> {
