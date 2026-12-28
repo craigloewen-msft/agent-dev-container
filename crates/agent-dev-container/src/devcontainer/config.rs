@@ -4,6 +4,7 @@
 //! and ignored.
 
 use super::approval::{Dockerfile, Source};
+use super::inputs::Input;
 use crate::paths::{self, Access};
 use crate::{Error, Result};
 use devcontainer_spec::{DevContainerConfig, Variables};
@@ -23,6 +24,8 @@ pub struct Config {
     pub(crate) ports: Vec<(u16, u16)>,
     /// The approved Dockerfile, when the definition came from a [`Source`].
     dockerfile: Option<Dockerfile>,
+    /// The approved files the image build reads.
+    inputs: Vec<Input>,
     warnings: Vec<String>,
 }
 
@@ -83,10 +86,11 @@ impl Config {
     }
 
     /// The definition (and Dockerfile) of `source`, for host folder `workspace`. The image is
-    /// built from the Dockerfile text in `source`, not from the file on disk.
+    /// built from the Dockerfile text and the files in `source`, not from what's on disk.
     pub(crate) fn from_source(source: &Source, workspace: &Path) -> Result<Config> {
         let mut config = Self::parse(&source.text, &source.config, workspace)?;
         config.dockerfile = source.dockerfile.clone();
+        config.inputs = source.inputs.clone();
         Ok(config)
     }
 
@@ -190,7 +194,17 @@ impl Config {
             shares.push((source, if mount.read_only { Access::ReadOnly } else { Access::ReadWrite }));
         }
         let ports = ports(&spec, &mut warn).map_err(invalid)?;
-        Ok(Config { path: path.to_path_buf(), workspace, spec, shares, volumes, ports, dockerfile: None, warnings })
+        Ok(Config {
+            path: path.to_path_buf(),
+            workspace,
+            spec,
+            shares,
+            volumes,
+            ports,
+            dockerfile: None,
+            inputs: Vec::new(),
+            warnings,
+        })
     }
 
     /// The Dockerfile the base image is built from, if any: its path and the text to build
@@ -206,6 +220,12 @@ impl Config {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| Error::io(format!("reading Dockerfile {}", path.display()), e))?;
         Ok(Some(Dockerfile { path, text }))
+    }
+
+    /// The approved files of local feature `feature`, or with `None`, those the Dockerfile uses
+    /// from its build context (`None` if it uses none).
+    pub(crate) fn input(&self, feature: Option<&str>) -> Option<&Input> {
+        self.inputs.iter().find(|i| i.feature.as_deref() == feature)
     }
 
     /// The host files and folders the image build reads, described: the Dockerfile, its

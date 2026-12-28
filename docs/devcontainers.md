@@ -40,12 +40,12 @@ watch what it does or try a command in its environment.
    or `.devcontainer.json`, else the git root, else cwd.
 2. **Definition:** `--config FILE`, else the workspace's, else the agent's template
    written to `.devcontainer\devcontainer.json` (commit it with your project).
-3. **Approve:** nothing in the definition is used until you approve it. If the definition
-   or its Dockerfile differs from the version you last approved for that file, the
-   changes are listed and you're asked `Approve it? [y/N]` (see [Approval](#approval)).
-   Declining, or running without a terminal, runs the version approved before; a
-   definition that was never approved doesn't run. The agent's own template needs no
-   approval.
+3. **Approve:** nothing in the definition is used until you approve it. If the definition,
+   its Dockerfile, a local feature or a file the Dockerfile copies differs from the version
+   you last approved for that definition file, the changes are listed and you're asked
+   `Approve it? [y/N]` (see [Approval](#approval)). Declining, or running without a terminal,
+   runs the version approved before; a definition that was never approved doesn't run. The
+   agent's own template needs no approval.
 4. **Build:** the approved image (or Dockerfile) plus features with `wslc build`, tagged by
    content hash. It's built straight into the MXC image store the run uses (see the notes
    below), so it's ready to start. A new store has no disk yet, so there the image is built
@@ -60,8 +60,9 @@ watch what it does or try a command in its environment.
    deleted. If the definition changed during the run, you're asked to approve it as
    above: approved, its image is built into the run's image store, which the next run
    reuses, so the next run starts it at once. Nothing is started, since every run runs the
-   lifecycle commands in its own fresh container. Declined, the definition (and
-   Dockerfile) is restored to the approved version.
+   lifecycle commands in its own fresh container. Declined, the definition, its Dockerfile
+   and its local features are restored to the approved version. Changed build context files
+   aren't, as they can be your work: they're not used, and you're asked again on the next run.
 
 ## Approval
 
@@ -70,21 +71,39 @@ The agent can edit its own definition, and a definition reaches beyond the conta
 and the image build reads the Dockerfile's build context and local features, wherever they
 are. So the version that runs is always one you approved:
 
-* Approved versions (the definition's text and its Dockerfile's) are kept per definition
-  file in `%LOCALAPPDATA%\agent-dev-container\approved\`, which is never shared with a
-  container. Every run using that file shares the approval.
+* Approved versions (the definition's text, its Dockerfile's and the files its build reads)
+  are kept per definition file in `%LOCALAPPDATA%\agent-dev-container\approved\`, which is
+  never shared with a container. Every run using that file shares the approval.
 * The review lists each changed property (`+` added, `-` removed, `~` changed), with
   variables as written, so environment variables show by name, never by value; then the
-  changed Dockerfile lines; then notes: which Windows environment variables it reads (new
-  ones marked), which host folders it newly shares, which ports it newly forwards, and build
-  inputs outside the workspace. Comments and formatting don't count as changes. Control and
-  text-direction characters are shown as escapes, e.g. `\u{1b}`.
+  changed Dockerfile lines; then the changed files of local features and the build context,
+  with their changed lines (for the build context, the first 400); then notes: which Windows
+  environment variables it reads (new ones marked), which host folders it newly shares, which
+  ports it newly forwards, and build inputs outside the workspace. Comments and formatting
+  don't count as changes. Control and text-direction characters are shown as escapes, e.g.
+  `\u{1b}`.
 * Nothing on a network share (`\\server\share`, or a link to one) is opened before you
   approve it, since Windows could sign in to that server. The definition and its Dockerfile
   are read for the review, so they can't be on one; use a mapped drive. A build context or
-  local feature can, and the review names the share.
+  local feature can, and the review names the share. Its files aren't shown or checked for
+  changes, so approving it approves whatever is there when it's built.
 * A definition you didn't write (e.g. one committed to a repository you cloned) is
   reviewed in full before its first run.
+* Of the build context, only what the Dockerfile uses counts: the sources of its `COPY`, `ADD`
+  and `RUN --mount=type=bind`, without what `.dockerignore` ignores. If a source has a variable
+  or the Dockerfile has another `# syntax`, that's the whole context. Changing any other file
+  needs no approval, so with `COPY . .`, use a `.dockerignore` to be asked less often.
+* Builds get a copy of the approved files, so nothing else is in their build context. A link to
+  a file is copied as that file, wherever it is, and the review says where; links to folders
+  and network shares are left out, and the review names them. So are all links in a WSL
+  distro's folders, which Windows can't follow. Files only an `ONBUILD` of the base image uses
+  aren't found, so `COPY` them yourself.
+* Up to 100 MB of these files are kept per definition. The review says when there's more.
+  Changes to such files still need approval, but once they've changed, the approved version
+  can't be built again: declining then uses its image if it's still there (a build context's
+  only), and otherwise the run stops.
+* Versions up to 1.1 didn't record these files, so a definition with local features or copied
+  files is reviewed once more after updating, and doesn't run without a terminal until then.
 * `--rebuild` rebuilds the approved version. To forget approvals, delete the folder.
 * If the workspace or a read-write mount contains `%LOCALAPPDATA%\agent-dev-container`,
   the agent could approve its own changes, and you're warned.
@@ -93,9 +112,9 @@ are. So the version that runs is always one you approved:
 
 The limits in [folder-access.md](folder-access.md) are for the container the agent runs in, not
 for the image build. The definition is yours and you approve it, so its build may read any host
-file it points to: a build context or local feature outside the workspace, and what links in a
-local feature lead to. It can also use the network. The agent can read what ends up in the image,
-so check what the build reads before you approve a definition you didn't write.
+file it points to: a build context or local feature outside the workspace, and the files that
+links in either lead to. It can also use the network. The agent can read what ends up in the
+image, so check what the build reads before you approve a definition you didn't write.
 
 A downloaded feature is someone else's files, and the review doesn't show them. So one with a
 link that could lead out of its own folder is refused when it's downloaded.

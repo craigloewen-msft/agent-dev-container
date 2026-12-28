@@ -39,6 +39,7 @@ Everything is under `%LOCALAPPDATA%\agent-dev-container\`:
 | `store\` | MXC's image stores (`slot-<n>\storage.vhdx`), where images are built (listed in `slot-<n>\images.txt`) or imported, and runs run containers: each run leases the first one no other run holds (`slot-<n>.lock`) |
 | `runs\` | The runs whose containers are running (`<session>.json`, held by `<session>.lock`), for `--attach` |
 | `features\` | Downloaded Features |
+| `approved\` | The approved version of each definition file (`<key>.json`), and the files its image build reads (`<key>\`, by hash) |
 
 ## Known limitations
 

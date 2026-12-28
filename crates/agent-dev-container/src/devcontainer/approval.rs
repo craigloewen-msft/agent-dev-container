@@ -4,15 +4,17 @@
 //! `${localEnv:NAME}` copies a Windows environment variable into the container, mounts share
 //! host folders, and the image build reads its Dockerfile's build context and local
 //! features. So a definition is only used once the user approved it: [`check`] compares the
-//! definition file and its Dockerfile (a [`Source`]) with the version last approved for that
-//! file, shows the user what changed (environment variables by name, never their values)
-//! and asks. Without a terminal to ask on, the approved version is used instead. This runs
-//! before anything in the definition is resolved, fetched or built.
+//! definition file, its Dockerfile and the files the build reads (a [`Source`]) with the
+//! version last approved for that file, shows the user what changed (environment variables by
+//! name, never their values) and asks. Without a terminal to ask on, the approved version is
+//! used instead. This runs before anything in the definition is fetched or built.
 //!
 //! Approved versions are kept per definition file in
-//! `%LOCALAPPDATA%\agent-dev-container\approved`, which is never shared with a container.
+//! `%LOCALAPPDATA%\agent-dev-container\approved`, which is never shared with a container:
+//! `<key>.json`, and the files its build reads in `<key>\`, by hash.
 
 use super::config::Config;
+use super::inputs::{self, Input};
 use super::Messages;
 use crate::paths::{self, Access};
 use crate::{Error, Result};
@@ -31,7 +33,8 @@ pub(crate) struct Dockerfile {
     pub text: String,
 }
 
-/// A definition: the text of the definition file and of the Dockerfile it builds from.
+/// A definition: the text of the definition file and of the Dockerfile it builds from, and the
+/// other files its image build reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Source {
@@ -40,11 +43,15 @@ pub(crate) struct Source {
     #[serde(rename = "definition")]
     pub text: String,
     pub dockerfile: Option<Dockerfile>,
+    /// Empty in versions approved before these were recorded ([`Source::lists_inputs`]).
+    #[serde(default)]
+    pub inputs: Vec<Input>,
 }
 
 impl Source {
-    /// Reads the definition `config` of host folder `workspace`, and its Dockerfile. They're
-    /// read to be reviewed, so before they're approved: neither can be on the network.
+    /// Reads the definition `config` of host folder `workspace`, its Dockerfile, and what the
+    /// image build reads. They're read to be reviewed, so before they're approved: the first two
+    /// can't be on the network, and the rest isn't opened there.
     pub fn read(config: &Path, workspace: &Path) -> Result<Source> {
         paths::refuse_network(config, paths::chosen_folder(config, workspace))?;
         let config = PathBuf::from(paths::host_path(config)?);
@@ -62,22 +69,24 @@ impl Source {
             }
             None => None,
         };
-        Ok(Source { config, text, dockerfile })
+        let dir = config.parent().unwrap_or(workspace);
+        let inputs = inputs::wanted(&spec, dir, dockerfile.as_ref().map(|d| d.text.as_str()))?
+            .into_iter()
+            .map(|wanted| Input::list(wanted, paths::chosen_folder(&config, workspace)))
+            .collect::<Result<_>>()?;
+        Ok(Source { config, text, dockerfile, inputs })
     }
 
-    /// Whether the definition file or the Dockerfile changed on disk since it was read for
-    /// host folder `workspace`. One that's now a link to the network has, and isn't opened.
+    /// Whether anything in it changed on disk since it was read for host folder `workspace`. What's
+    /// now a link to the network has, and isn't opened.
     pub fn changed(&self, workspace: &Path) -> bool {
-        let chosen = paths::chosen_folder(&self.config, workspace);
-        let same = |path: &Path, text: &str| {
-            paths::network_target(path, chosen).is_none() && std::fs::read_to_string(path).is_ok_and(|now| now == text)
-        };
-        !same(&self.config, &self.text) || self.dockerfile.as_ref().is_some_and(|d| !same(&d.path, &d.text))
+        !Source::read(&self.config, workspace).is_ok_and(|now| now.text == self.text && self.same(&now))
     }
 
-    /// Writes this version back to its definition file and Dockerfile, discarding what
-    /// changed on disk since it was read for host folder `workspace`. It's an error if either
-    /// is now a link to the network.
+    /// Writes this version back to its definition file, Dockerfile and local features,
+    /// discarding what changed on disk since it was read for host folder `workspace`. It's an
+    /// error if either of the first two is now a link to the network. The build context is left
+    /// as it is: it can be the whole project, so what changed there may be work to keep.
     pub fn restore(&self, workspace: &Path) -> Result<()> {
         let chosen = paths::chosen_folder(&self.config, workspace);
         let write = |path: &Path, text: &str| {
@@ -88,17 +97,29 @@ impl Source {
         if let Some(dockerfile) = &self.dockerfile {
             write(&dockerfile.path, &dockerfile.text)?;
         }
-        Ok(())
+        self.inputs.iter().filter(|i| i.feature.is_some()).try_for_each(Input::restore)
     }
 
     /// Whether `other` is the same definition: the same JSON (comments and formatting
-    /// aside) and the same Dockerfile.
+    /// aside), the same Dockerfile and the same files for the build.
     pub fn same(&self, other: &Source) -> bool {
         let definition = match (self.raw(), other.raw()) {
             (Some(a), Some(b)) => a == b,
             _ => self.text == other.text,
         };
-        definition && self.dockerfile == other.dockerfile
+        definition
+            && self.dockerfile == other.dockerfile
+            && self.inputs.len() == other.inputs.len()
+            && self.inputs.iter().zip(&other.inputs).all(|(a, b)| a.same(b))
+    }
+
+    /// Whether it lists the files its image build reads. Versions approved before those were
+    /// recorded don't, so what they'd build isn't known.
+    fn lists_inputs(&self, workspace: &Path) -> Result<bool> {
+        let spec = Config::parse_spec(&self.text, &self.config, workspace)?;
+        let dir = self.config.parent().unwrap_or(workspace);
+        let wanted = inputs::wanted(&spec, dir, self.dockerfile.as_ref().map(|d| d.text.as_str()))?;
+        Ok(wanted.iter().map(|w| &w.feature).eq(self.inputs.iter().map(|i| &i.feature)))
     }
 
     /// The definition's JSON, with its variables as written.
@@ -153,17 +174,21 @@ impl Approvals {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(Error::io(format!("reading {}", path.display()), e)),
         };
-        let approved: Approved = serde_json::from_str(&text).map_err(|e| {
+        let mut approved: Approved = serde_json::from_str(&text).map_err(|e| {
             Error::DevContainer(format!(
                 "approved definition {} is invalid: {e}; delete it to review the definition again",
                 path.display()
             ))
         })?;
+        for input in &mut approved.source.inputs {
+            input.kept_in = Some(path.with_extension(""));
+        }
         let same_file = approved.source.config.to_string_lossy().eq_ignore_ascii_case(&config.to_string_lossy());
         Ok(same_file.then_some(approved.source))
     }
 
-    /// Records `source` as the approved version of its definition file.
+    /// Records `source` as the approved version of its definition file, with copies of the files
+    /// its build reads.
     pub fn approve(&self, source: &Source) -> Result<()> {
         std::fs::create_dir_all(&self.dir).map_err(|e| Error::io(format!("creating {}", self.dir.display()), e))?;
         let approved_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -171,13 +196,43 @@ impl Approvals {
         let text = serde_json::to_string_pretty(&approved).expect("approvals serialize") + "\n";
         // Write and rename, so a concurrent run never reads a partial file.
         let path = self.path(&source.config);
+        let folder = path.with_extension("");
+        let kept = keep_files(source, &folder)?;
         let partial = path.with_extension(format!("{}.partial", std::process::id()));
         std::fs::write(&partial, text).map_err(|e| Error::io(format!("writing {}", partial.display()), e))?;
         std::fs::rename(&partial, &path).map_err(|e| {
             let _ = std::fs::remove_file(&partial);
             Error::io(format!("writing {}", path.display()), e)
-        })
+        })?;
+        // The files of the version it replaces.
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if !entry.file_name().to_str().is_some_and(|name| kept.contains(name)) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
     }
+}
+
+/// Copies the files `source`'s build reads to `folder`, named by their hashes, which are returned.
+fn keep_files(source: &Source, folder: &Path) -> Result<BTreeSet<String>> {
+    let mut kept = BTreeSet::new();
+    for input in inputs::kept(&source.inputs) {
+        for file in input.files.iter().filter(|f| !f.path.ends_with('/')) {
+            if kept.insert(file.sha256.clone()) {
+                std::fs::create_dir_all(folder).map_err(|e| Error::io(format!("creating {}", folder.display()), e))?;
+                let target = folder.join(&file.sha256);
+                if target.is_file() {
+                    continue;
+                }
+                let partial = target.with_extension(format!("{}.partial", std::process::id()));
+                input.copy(file, &partial)?;
+                std::fs::rename(&partial, &target)
+                    .map_err(|e| Error::io(format!("writing {}", target.display()), e))?;
+            }
+        }
+    }
+    Ok(kept)
 }
 
 /// What [`check`] decided to run.
@@ -211,14 +266,20 @@ pub(crate) fn check(
     if approved.as_ref().is_some_and(|a| a.same(current)) {
         return Ok(Checked::Unchanged);
     }
-    let as_template = Source { config: current.config.clone(), text: template.to_string(), dockerfile: None };
+    let as_template =
+        Source { config: current.config.clone(), text: template.to_string(), dockerfile: None, inputs: Vec::new() };
     if as_template.same(current) {
         approvals.approve(current)?;
         return Ok(Checked::Unchanged);
     }
 
     let path = visible(&current.config.display().to_string());
+    let usable = approved.as_ref().is_some_and(|a| a.lists_inputs(workspace).unwrap_or(false));
     let mut text = match &approved {
+        Some(_) if !usable => format!(
+            "The dev container definition {path} was approved by a version of agent-dev-container that didn't check \
+             the files its image build reads. Not approved yet:\n"
+        ),
         Some(_) => format!("The dev container definition {path} changed since it was approved:\n"),
         None => format!("The dev container definition {path} hasn't been approved yet. It sets:\n"),
     };
@@ -226,7 +287,7 @@ pub(crate) fn check(
         text += &format!("  {}\n", visible(&line));
     }
     let text = text.trim_end();
-    match (ask(text), approved) {
+    match (ask(text), approved.filter(|_| usable)) {
         (Some(true), _) => {
             approvals.approve(current)?;
             Ok(Checked::Approved)
@@ -265,9 +326,10 @@ fn visible(text: &str) -> String {
 
 /// What changed from `old` (the approved version, or `None` if there's none) to `new`, for
 /// host folder `workspace`, one line each: the definition's properties (`+` added, `-`
-/// removed, `~` changed), the Dockerfile's lines, and then notes on what reaches the host
-/// (`note: ...`). Variables are shown as written, so environment variables' values never
-/// appear. The lines hold the definition's text as it is: print them with [`visible`].
+/// removed, `~` changed), the Dockerfile's lines, the files the build reads, and then notes on
+/// what reaches the host (`note: ...`). Variables are shown as written, so environment
+/// variables' values never appear. The lines hold the definition's text as it is: print them
+/// with [`visible`].
 fn review(old: Option<&Source>, new: &Source, workspace: &Path) -> Vec<String> {
     let raw = |s: Option<&Source>| s.and_then(Source::raw).unwrap_or_else(|| Value::Object(Map::new()));
     let (old_raw, new_raw) = (raw(old), raw(Some(new)));
@@ -280,6 +342,8 @@ fn review(old: Option<&Source>, new: &Source, workspace: &Path) -> Vec<String> {
         out.push(format!("Dockerfile {}:", dockerfile.path.display()));
         out.extend(line_diff(before, &dockerfile.text).into_iter().map(|line| format!("  {line}")));
     }
+
+    out.extend(inputs::review(old.map_or(&[], |s| &s.inputs), &new.inputs));
 
     let old_env = env_names(&old_raw);
     let new_env = env_names(&new_raw);
@@ -305,7 +369,8 @@ fn review(old: Option<&Source>, new: &Source, workspace: &Path) -> Vec<String> {
     }
     for (what, path) in config.build_inputs() {
         if let Some(target) = paths::network_target(&path, paths::chosen_folder(config.path(), config.workspace())) {
-            out.push(format!("note: the image build reads {what} {target}, on a network share or device"));
+            out.push(format!("note: the image build reads {what} {target}, on a network share or device; its files aren't shown here, and \
+                 changes to them aren't noticed"));
             continue;
         }
         let path = paths::host_path(&path).map(PathBuf::from).unwrap_or(path);
@@ -399,7 +464,7 @@ fn env_names(definition: &Value) -> BTreeSet<String> {
 }
 
 /// The lines removed from `old` (`- `) and added in `new` (`+ `), in order.
-fn line_diff(old: &str, new: &str) -> Vec<String> {
+pub(super) fn line_diff(old: &str, new: &str) -> Vec<String> {
     let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
     let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x, y)| x == y).count();

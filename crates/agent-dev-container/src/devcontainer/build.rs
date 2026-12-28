@@ -1,9 +1,10 @@
 //! Building a dev container's image with `wslc build`, into the MXC store the run uses.
 //!
 //! The base is the definition's `image` (pulled when missing) or its Dockerfile (built and
-//! tagged by the Dockerfile's content). The features are then installed on top of it with
-//! the build [`devcontainer_spec::write_features_build`] generates, ending with
-//! `USER <remoteUser>`, plus a layer making sudo keep the proxy variables (see
+//! tagged by the content of the Dockerfile and the files it uses). Builds get copies of the
+//! approved files ([`super::inputs`]), never the user's folders. The features are then
+//! installed on top of it with the build [`devcontainer_spec::write_features_build`] generates,
+//! ending with `USER <remoteUser>`, plus a layer making sudo keep the proxy variables (see
 //! [`keep_proxy_for_sudo`]). The result is tagged by the content of that build (base image id,
 //! generated Dockerfile and feature files) and reused until any of that changes. A tag is
 //! never reused for different content, because MXC never re-imports a tag it already has.
@@ -19,6 +20,7 @@
 //! saved to `%LOCALAPPDATA%\agent-dev-container\images\<id>.tar`, which MXC imports.
 
 use super::config::Config;
+use super::inputs::Input;
 use super::{BuildOptions, Messages};
 use crate::images::{self, Rebuilt, Store};
 use crate::progress::{file_size, Bar};
@@ -28,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// A built image.
@@ -53,12 +56,25 @@ pub(crate) struct Image {
 }
 
 /// The definition's features to install, in install order, fetched (or, with `refresh`,
-/// fetched again) as needed.
-pub(crate) fn features(config: &Config, refresh: bool, messages: &Messages) -> Result<Vec<Feature>> {
+/// fetched again) as needed. The approved files of local ones are copied to folder `copies`.
+pub(crate) fn features(config: &Config, refresh: bool, copies: &Path, messages: &Messages) -> Result<Vec<Feature>> {
     let mut features = Vec::new();
     for request in config.spec.feature_requests()? {
         let dir = match &request.source {
-            FeatureSource::Local(dir) => config.dir().join(dir),
+            FeatureSource::Local(dir) => {
+                let written = &request.reference;
+                let input = config
+                    .input(Some(written))
+                    .ok_or_else(|| Error::DevContainer(format!("the files of feature {written} aren't approved")))?;
+                if !input.network && !input.files.iter().any(|f| f.path == "devcontainer-feature.json") {
+                    let dir = config.dir().join(dir);
+                    return Err(Error::DevContainer(format!(
+                        "feature {written}: {} has no devcontainer-feature.json",
+                        dir.display()
+                    )));
+                }
+                input.for_build(copies.join(features.len().to_string()))?
+            }
             FeatureSource::Oci(reference) => fetch(reference, &request.reference, refresh, messages)?,
             FeatureSource::Tarball(_) => {
                 messages.warn(&format!("Skipping feature {}: tarball URLs are not supported", request.reference));
@@ -149,15 +165,15 @@ pub(crate) fn image(config: &Config, features: &[Feature], options: &BuildOption
     let merged = devcontainer_spec::merge(&base_info.metadata, features, &config.spec);
     let users = merged.users(base_info.user.as_deref().unwrap_or_default());
 
-    let context = builds_dir().join(format!("{}-{}", std::process::id(), unique()));
-    let _cleanup = RemoveOnDrop(context.clone());
-    let dockerfile = devcontainer_spec::write_features_build(&context, base.tag(), features, &users)?;
+    let folder = BuildFolder::new();
+    let context = folder.path();
+    let dockerfile = devcontainer_spec::write_features_build(context, base.tag(), features, &users)?;
     keep_proxy_for_sudo(&dockerfile, &users.remote)?;
     if let Some(rebuilt) = rebuilt {
-        add_stamp(&context, rebuilt)?;
+        add_stamp(context, rebuilt)?;
     }
 
-    let id = image_id(&base_info.id, &context)?;
+    let id = image_id(&base_info.id, context)?;
     let tag = format!("{image_name}:{id}");
     let images = images_dir();
     let tar = images.join(format!("{id}.tar"));
@@ -177,7 +193,7 @@ pub(crate) fn image(config: &Config, features: &[Feature], options: &BuildOption
 
     let with = if features.is_empty() { String::new() } else { format!(" with {} feature(s)", features.len()) };
     if let Some(store) = store.filter(|s| s.disk().exists()) {
-        let recipe = Recipe { tag: &tag, dockerfile: &dockerfile, context: &context, with: &with };
+        let recipe = Recipe { tag: &tag, dockerfile: &dockerfile, context, with: &with };
         if let Some(built) = build_in_store(store, &base, &base_info, rebuild, &recipe, messages)? {
             let image = Image {
                 tag,
@@ -197,7 +213,7 @@ pub(crate) fn image(config: &Config, features: &[Feature], options: &BuildOption
     messages.info(&format!("Building image {tag} from {}{with}", base.tag()));
     let started = Instant::now();
     let mut build = wslc(None);
-    build.args(["build", "-t", &tag, "-f"]).arg(&dockerfile).arg(&context);
+    build.args(["build", "-t", &tag, "-f"]).arg(&dockerfile).arg(context);
     run(&mut build, "building the dev container image")?;
     let built = inspect(&tag, None)?;
     messages.success(&format!("Built image {tag} in {}", super::elapsed(started)));
@@ -516,7 +532,7 @@ enum Base {
     /// The definition's `image`, pulled.
     Pulled(String),
     /// Built from the definition's Dockerfile.
-    Built(BaseBuild),
+    Built(Box<BaseBuild>),
 }
 
 /// A base image built from a Dockerfile, tagged `<image_name>-base:<content id>`.
@@ -526,7 +542,8 @@ struct BaseBuild {
     path: PathBuf,
     /// Its approved text, which is what's built.
     text: String,
-    context: PathBuf,
+    /// The files it uses from its build context, if any.
+    context: Option<Input>,
     /// `--build-arg` values (`key=value`) and `--target`.
     args: Vec<String>,
     target: Option<String>,
@@ -535,8 +552,8 @@ struct BaseBuild {
     no_cache: bool,
 }
 
-/// The content id of `config`'s Dockerfile, if it has one: of its text, build arguments, target
-/// and context folder.
+/// The content id of `config`'s Dockerfile, if it has one: of its text, build arguments, target,
+/// context folder and the files it uses from that.
 pub(crate) fn dockerfile_id(config: &Config) -> Result<Option<String>> {
     let (Some(dockerfile), Some((_, build))) = (config.dockerfile()?, config.spec.dockerfile()) else {
         return Ok(None);
@@ -545,6 +562,13 @@ pub(crate) fn dockerfile_id(config: &Config) -> Result<Option<String>> {
     let mut hash = Sha256::new();
     hash.update(&dockerfile.text);
     hash.update(format!("\0{:?}\0{:?}\0{}", build.args, build.target, context.display()).to_lowercase());
+    for file in config.input(None).iter().flat_map(|input| &input.files) {
+        hash.update(format!("\0{}\0{}", file.path, file.sha256));
+    }
+    // The files on a network share aren't listed, so at least a link to another one counts.
+    if let Some(input) = config.input(None).filter(|input| input.network) {
+        hash.update(format!("\0{}", input.dir.display()));
+    }
     Ok(Some(short_id(hash)))
 }
 
@@ -568,20 +592,19 @@ impl Base {
             return Ok(Base::Pulled(image));
         };
         let (path, text) = (dockerfile.path, dockerfile.text);
-        let context = config.dir().join(build.context.as_deref().unwrap_or("."));
         check_registry_policy(&from_images(&text), &path, messages)?;
         let rebuilt_id = rebuilt_base_id(&id, rebuilt);
         let no_cache = rebuilt_id.is_some();
         let id = rebuilt_id.unwrap_or(id);
-        Ok(Base::Built(BaseBuild {
+        Ok(Base::Built(Box::new(BaseBuild {
             tag: format!("{image_name}-base:{id}"),
             path,
             text,
-            context,
+            context: config.input(None).cloned(),
             args: build.args.iter().map(|(key, value)| format!("{key}={value}")).collect(),
             target: build.target.clone(),
             no_cache,
-        }))
+        })))
     }
 
     /// Its reference: the definition's `image`, or the built image's tag.
@@ -615,15 +638,15 @@ impl Base {
             }
             return Ok(());
         }
-        // The file may have changed since it was approved; the approved text is what's built.
-        let mut file = path.clone();
-        let mut _cleanup = None;
+        // The files may have changed since they were approved; the approved ones are what's built.
+        let folder = BuildFolder::new();
+        let (file, mut context) = (folder.path().join("Dockerfile"), folder.path().join("context"));
+        std::fs::create_dir_all(&context).map_err(|e| Error::io(format!("creating {}", context.display()), e))?;
+        std::fs::write(&file, &build.text).map_err(|e| Error::io(format!("writing {}", file.display()), e))?;
+        if let Some(input) = &build.context {
+            context = input.for_build(context)?;
+        }
         if std::fs::read_to_string(path).ok().as_deref() != Some(build.text.as_str()) {
-            let dir = builds_dir().join(format!("{}-{}", std::process::id(), unique()));
-            std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
-            _cleanup = Some(RemoveOnDrop(dir.clone()));
-            file = dir.join("Dockerfile");
-            std::fs::write(&file, &build.text).map_err(|e| Error::io(format!("writing {}", file.display()), e))?;
             messages.info(&format!("{} changed since it was approved; building the approved version", path.display()));
         }
         messages.info(&format!("Building base image {tag} from {}{place}", path.display()));
@@ -639,7 +662,7 @@ impl Base {
         if let Some(target) = &build.target {
             cmd.args(["--target", target]);
         }
-        cmd.arg(&build.context);
+        cmd.arg(&context);
         run(&mut cmd, &format!("building {}", path.display()))?;
         messages.success(&format!("Built base image {tag} in {}", super::elapsed(started)));
         Ok(())
@@ -897,9 +920,23 @@ pub(crate) fn remove_interrupted_builds() {
     }
 }
 
-struct RemoveOnDrop(PathBuf);
+/// A folder for the files of a build, in [`builds_dir`], removed when it's dropped.
+pub(crate) struct BuildFolder(PathBuf);
 
-impl Drop for RemoveOnDrop {
+impl BuildFolder {
+    /// A name for one; it's created by what writes to it.
+    pub fn new() -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        Self(builds_dir().join(format!("{}-{}-{count}", std::process::id(), unique())))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for BuildFolder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }

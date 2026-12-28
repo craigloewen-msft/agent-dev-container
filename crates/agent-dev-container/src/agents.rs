@@ -213,8 +213,8 @@ impl Session {
         &self.dev_container
     }
 
-    /// Whether the definition file or its Dockerfile changed since [`Agents::up`] (e.g. the
-    /// agent edited it).
+    /// Whether the definition file, its Dockerfile or a file its image build reads changed since
+    /// [`Agents::up`] (e.g. the agent edited it).
     pub fn config_changed(&self) -> bool {
         self.source.changed(&self.workspace)
     }
@@ -233,7 +233,8 @@ impl Session {
             }
             Checked::Declined(approved) => {
                 approved.restore(&self.workspace)?;
-                Ok(Change::Discarded)
+                let restored = Source::read(&approved.config, &self.workspace)?.same(&approved);
+                Ok(if restored { Change::Discarded } else { Change::NotUsed })
             }
             Checked::Kept(_) => Ok(Change::NotReviewed),
         }
@@ -249,6 +250,9 @@ pub enum Change {
     Built,
     /// The change was declined and the definition restored to the approved version.
     Discarded,
+    /// The change was declined, but some of it is still on disk (build context files aren't
+    /// restored); it isn't used, and reviewed again on the next run.
+    NotUsed,
     /// There was no terminal to ask on; the change is reviewed on the next run.
     NotReviewed,
 }

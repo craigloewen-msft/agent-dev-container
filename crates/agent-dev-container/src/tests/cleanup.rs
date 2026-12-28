@@ -1,7 +1,8 @@
-//! Host files: cleanup deletes only what agent-dev-container made and nothing uses anymore.
+//! Host files: cleanup deletes only what agent-dev-container made and nothing uses anymore, and
+//! declining a change keeps the user's work.
 
 use super::{scratch, write};
-use crate::devcontainer::{data_dir, remove_interrupted_builds, Messages};
+use crate::devcontainer::{data_dir, remove_interrupted_builds, Approvals, Messages, Source};
 use crate::{images, shim};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -102,5 +103,39 @@ fn only_our_own_leftovers_are_deleted() {
     drop(images::Store::lease(None, &[]).unwrap());
     for (what, path, _, kept) in rows {
         assert_eq!(data_dir().join(path).exists(), kept, "{what}: {path}");
+    }
+}
+
+/// Declining a change puts back what only the definition uses. The build context can be the whole
+/// project, so what changed there stays.
+#[test]
+fn declining_a_change_keeps_project_files() {
+    let root = scratch("decline");
+    let app = root.join("app");
+    #[rustfmt::skip]
+    let rows = [
+        ("a feature's changed file",        "tool/install.sh",                Some("old"), Some("new"), Some("old")),
+        ("a feature's deleted file",        "tool/devcontainer-feature.json", Some("{}"),  None,        Some("{}")),
+        ("a file that's new in a feature",  "tool/new.sh",                    None,        Some("new"), Some("new")),
+        ("a file the Dockerfile copies",    "src/copied.js",                  Some("old"), Some("new"), Some("new")),
+        ("a deleted one",                   "src/deleted.js",                 Some("old"), None,        None),
+        ("another file of the project",     "main.js",                        Some("old"), Some("new"), Some("new")),
+    ];
+    let config = app.join("devcontainer.json");
+    write(&config, r#"{ "build": { "dockerfile": "Dockerfile" }, "features": { "./tool": {} } }"#);
+    write(app.join("Dockerfile"), "FROM a\nCOPY src /src");
+    let save = |path: &str, text: Option<&str>| match text {
+        Some(text) => write(app.join(path), text),
+        None => drop(std::fs::remove_file(app.join(path))),
+    };
+    rows.iter().for_each(|(_, path, before, ..)| save(path, *before));
+    let approvals = Approvals::in_dir(root.join("approved"));
+    let approved = Source::read(&config, &app).unwrap();
+    approvals.approve(&approved).unwrap();
+    rows.iter().for_each(|(_, path, _, changed, _)| save(path, *changed));
+
+    approvals.get(&approved.config).unwrap().unwrap().restore(&app).unwrap();
+    for (what, path, _, _, after) in rows {
+        assert_eq!(std::fs::read_to_string(app.join(path)).ok().as_deref(), after, "{what}: {path}");
     }
 }

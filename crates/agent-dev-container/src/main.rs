@@ -150,8 +150,8 @@ fn run(agent: &'static Supported, args: RunArgs) -> anyhow::Result<i32> {
         agent.title
     ));
     let code = run_in(agent, &session, &cwd, args.shell, args.args)?;
-    if session.config_changed() && std::io::stdin().is_terminal() {
-        log("The dev container definition changed during the session");
+    if std::io::stdin().is_terminal() && session.config_changed() {
+        log("The dev container definition or a file its image is built from changed during the session");
         let config = session.dev_container().config().display().to_string();
         match session.apply_change()? {
             Change::Built => log(&format!(
@@ -163,6 +163,10 @@ fn run(agent: &'static Supported, args: RunArgs) -> anyhow::Result<i32> {
                 .green()
             )),
             Change::Discarded => log(&format!("Discarded the change; {config} is back to the approved version")),
+            Change::NotUsed => log(&format!(
+                "The change isn't used. {config} is back to the approved version, but some files its image build \
+                 reads aren't, as they can be your work; undo what you don't want, or you're asked again next time"
+            )),
             Change::Unchanged => log("Nothing that affects the container changed"),
             Change::NotReviewed => {}
         }

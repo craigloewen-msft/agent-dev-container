@@ -10,6 +10,8 @@
 pub(crate) mod approval;
 mod build;
 pub(crate) mod config;
+mod context;
+mod inputs;
 
 pub(crate) use approval::{Approvals, Checked, Source};
 pub(crate) use build::{dockerfile_id, remove_interrupted_builds};
@@ -118,7 +120,8 @@ pub struct DevContainer {
 
 /// Builds `config`'s image (or reuses it) and resolves everything else needed to run it.
 pub(crate) fn build(config: &Config, options: &BuildOptions) -> Result<DevContainer> {
-    let features = build::features(config, options.rebuild, options.messages)?;
+    let copies = build::BuildFolder::new();
+    let features = build::features(config, options.rebuild, copies.path(), options.messages)?;
     let mut image = build::image(config, &features, options)?;
     let volume_owner = if config.volumes.is_empty() { None } else { build::owner(&mut image, options.messages) };
     let environment = image.merged.environment(&image.env);
