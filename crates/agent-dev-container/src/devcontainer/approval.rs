@@ -207,13 +207,13 @@ pub(crate) fn check(
         return Ok(Checked::Unchanged);
     }
 
-    let path = current.config.display();
+    let path = visible(&current.config.display().to_string());
     let mut text = match &approved {
         Some(_) => format!("The dev container definition {path} changed since it was approved:\n"),
         None => format!("The dev container definition {path} hasn't been approved yet. It sets:\n"),
     };
     for line in review(approved.as_ref(), current, workspace) {
-        text += &format!("  {line}\n");
+        text += &format!("  {}\n", visible(&line));
     }
     let text = text.trim_end();
     match (ask(text), approved) {
@@ -235,12 +235,30 @@ pub(crate) fn check(
     }
 }
 
+/// `text` with the characters a terminal acts on instead of showing written as escapes (e.g.
+/// `\u{1b}`), so a definition can't hide, reorder or add lines in its own review: control
+/// characters except tab, text-direction characters, and line and paragraph separators.
+fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\t' => out.push(c),
+            '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                out.extend(c.escape_default());
+            }
+            c if c.is_control() => out.extend(c.escape_default()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// What changed from `old` (the approved version, or `None` if there's none) to `new`, for
 /// host folder `workspace`, one line each: the definition's properties (`+` added, `-`
 /// removed, `~` changed), the Dockerfile's lines, and then notes on what reaches the host
 /// (`note: ...`). Variables are shown as written, so environment variables' values never
-/// appear.
-pub(crate) fn review(old: Option<&Source>, new: &Source, workspace: &Path) -> Vec<String> {
+/// appear. The lines hold the definition's text as it is: print them with [`visible`].
+fn review(old: Option<&Source>, new: &Source, workspace: &Path) -> Vec<String> {
     let raw = |s: Option<&Source>| s.and_then(Source::raw).unwrap_or_else(|| Value::Object(Map::new()));
     let (old_raw, new_raw) = (raw(old), raw(Some(new)));
     let mut out = Vec::new();

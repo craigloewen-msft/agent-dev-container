@@ -77,7 +77,8 @@ are. So the version that runs is always one you approved:
   variables as written, so environment variables show by name, never by value; then the
   changed Dockerfile lines; then notes: which Windows environment variables it reads (new
   ones marked), which host folders it newly shares, which ports it newly forwards, and build
-  inputs outside the workspace. Comments and formatting don't count as changes.
+  inputs outside the workspace. Comments and formatting don't count as changes. Control and
+  text-direction characters are shown as escapes, e.g. `\u{1b}`.
 * A definition you didn't write (e.g. one committed to a repository you cloned) is
   reviewed in full before its first run.
 * `--rebuild` rebuilds the approved version. To forget approvals, delete the folder.
