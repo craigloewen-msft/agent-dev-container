@@ -142,14 +142,42 @@ fn only_allowed_public_addresses_can_be_reached() {
     }
 }
 
+/// WSLC can't start a container with a mount whose path is too long.
+#[test]
+fn a_git_folder_too_long_to_mount_does_not_stop_the_run_but_is_warned_about() {
+    let root = PathBuf::from(paths::host_path(&scratch("long")).unwrap());
+    let dot_git = root.join("a".repeat(150)).join("b".repeat(150)).join(".git");
+    write(dot_git.join("config"), "");
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let log = messages.clone();
+    let sandbox = Sandbox::new("image")
+        .share(&root, ReadWrite)
+        .progress(Messages::new(move |message| log.lock().unwrap().push(message.to_string())), "");
+    let (request, mut run) = request(&sandbox);
+    assert_eq!(shares(&request), BTreeMap::from([(root, ReadWrite)]));
+    let warned = || {
+        let messages = std::mem::take(&mut *messages.lock().unwrap());
+        assert!(messages.iter().any(|m| m.contains(dot_git.to_str().unwrap())), "{messages:?}");
+    };
+    warned();
+    run.guard.report();
+    warned();
+}
+
 #[test]
 fn code_left_for_windows_to_run_is_reported() {
     // The repository's hooks folder, what is written during the run, and the path the user is
     // warned about.
     type Row = (&'static str, &'static str, &'static [&'static str], Option<&'static str>);
-    let rows: [Row; 10] = [
+    let rows: [Row; 11] = [
         ("an edited file isn't", ".husky", &[r"app\main.rs"], None),
         ("a new repository", ".husky", &[r"app\new\.git\config"], Some(r"app\new\.git")),
+        (
+            "however deep it is",
+            ".husky",
+            &[r"app\a\b\c\d\e\f\g\h\i\j\k\l\m\.git\config"],
+            Some(r"app\a\b\c\d\e\f\g\h\i\j\k\l\m\.git"),
+        ),
         (
             "a new bare repository",
             ".husky",

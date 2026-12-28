@@ -3,8 +3,9 @@
 //!
 //! Git runs programs named in a repository's hooks and config (`core.fsmonitor` runs on
 //! every `git status`, including VS Code's background refresh). So every `.git` and bare
-//! repository in the read-write shares is mounted read-only, and what the container can still
-//! do is reported when the run ends:
+//! repository in the read-write shares is mounted read-only (unless its path is too long, which
+//! the user is warned about), and what the container can still do is reported when the run
+//! ends:
 //!
 //! * a new repository (`git init`, `git clone`, a planted `.git` or bare repository), whose
 //!   hooks and config git on Windows would trust, since its files belong to the user;
@@ -21,6 +22,7 @@
 //! starts.
 
 use crate::devcontainer::{data_dir, Messages};
+use crate::paths::wsl_path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -32,8 +34,13 @@ use std::time::SystemTime;
 
 /// Folders not searched for repositories: dependencies and build output.
 const SKIPPED: &[&str] = &["node_modules", "target", ".venv", "venv", "__pycache__"];
-const MAX_DEPTH: usize = 12;
+/// How many folders of each share, or hooks folder, are searched. The user is warned about a
+/// share with more.
 const MAX_FOLDERS: usize = 100_000;
+/// WSLC can't create a container with a mount whose Windows path is longer (`MAX_PATH`, less
+/// the terminator). The user is warned about a repository with a longer one, which stays
+/// writable.
+const MAX_MOUNT_PATH: usize = 259;
 /// How many `git` processes run at once.
 const MAX_GIT: usize = 8;
 /// Larger files are compared by size and time, so they can't hold up the end of a run.
@@ -43,7 +50,9 @@ pub(crate) struct Guard {
     roots: Vec<PathBuf>,
     /// Each `.git` (folder or gitfile) and bare repository found before the run.
     repos: Vec<PathBuf>,
-    /// The `repos` that stay writable, with their [`settings`] before the run.
+    /// The roots that weren't searched completely before the run.
+    cut_short: Vec<PathBuf>,
+    /// The `repos` that [`must_stay_writable`], with their [`settings`] before the run.
     writable: Vec<(PathBuf, Snapshot)>,
     /// Each folder in a share that `core.hooksPath` runs hooks from, as it was before the run.
     hooks: Vec<(PathBuf, Snapshot)>,
@@ -58,8 +67,8 @@ pub(crate) struct Guard {
 /// earlier runs that didn't end cleanly left.
 pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Messages>) -> Guard {
     let roots: Vec<PathBuf> = readwrite.iter().map(PathBuf::from).collect();
-    let repos = find(&roots);
-    let writable = repos
+    let (repos, cut_short) = find(&roots);
+    let writable: Vec<_> = repos
         .iter()
         .filter(|repo| must_stay_writable(repo, &roots, &repos))
         .map(|repo| (repo.clone(), settings(repo)))
@@ -77,7 +86,24 @@ pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Me
             (folder, listing)
         })
         .collect();
-    let mut guard = Guard { roots, repos, writable, hooks, checks, messages, reported: false, pending: None };
+    let mut guard =
+        Guard { roots, repos, cut_short, writable, hooks, checks, messages, reported: false, pending: None };
+    guard.warn(guard.cut_short.iter().map(|root| {
+        format!(
+            "{} has more than {MAX_FOLDERS} folders, so not all of it was searched for git repositories. The \
+             container can change any that weren't found, and git on Windows (including VS Code) runs their hooks \
+             and settings. Share a smaller folder to protect them.",
+            root.display()
+        )
+    }));
+    guard.warn(guard.repos.iter().filter(|r| exposed(r, &guard.repos, &guard.writable)).map(|repo| {
+        format!(
+            "The path of {} is too long to mount it read-only (more than {MAX_MOUNT_PATH} characters), so the \
+             container can change it, and git on Windows (including VS Code) runs the hooks and settings in it. \
+             Move the repository to a shorter path to protect it.",
+            repo.display()
+        )
+    }));
     let dir = data_dir().join("pending");
     for state in unfinished(&dir) {
         // A config check is compared with this run's, taken just now.
@@ -86,13 +112,14 @@ pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Me
                 guard.checks.iter().find(|c| c.path == *path).map_or_else(Vec::new, |c| diff(before, &c.before));
             (path.clone(), advice.clone(), changed)
         });
-        let warnings = warnings(&state.roots, &state.repos, &state.writable, &state.hooks, checks);
+        let warnings = warnings(&state.roots, &state.repos, &state.cut_short, &state.writable, &state.hooks, checks);
         guard
             .warn(warnings.into_iter().map(|w| format!("An earlier run didn't end cleanly, so it's checked now: {w}")));
     }
     let state = State {
         roots: guard.roots.clone(),
         repos: guard.repos.clone(),
+        cut_short: guard.cut_short.clone(),
         writable: guard.writable.clone(),
         hooks: guard.hooks.clone(),
         checks: guard.checks.iter().map(|c| (c.path.clone(), c.advice.clone(), c.before.clone())).collect(),
@@ -104,8 +131,7 @@ pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Me
 impl Guard {
     /// The `.git` folders, gitfiles and bare repositories to mount read-only.
     pub(crate) fn readonly_paths(&self) -> Vec<String> {
-        let writable = |repo: &PathBuf| self.writable.iter().any(|(w, _)| w == repo);
-        self.repos.iter().filter(|r| !writable(r)).map(|p| p.to_string_lossy().into_owned()).collect()
+        self.repos.iter().filter(|r| is_mounted(r, &self.writable)).map(|p| p.to_string_lossy().into_owned()).collect()
     }
 
     /// Warns about what the container left that git on Windows would run. Runs once, when
@@ -115,7 +141,7 @@ impl Guard {
             return;
         }
         let checks = self.checks.iter().map(|c| (c.path.clone(), c.advice.clone(), c.changed()));
-        let warnings = warnings(&self.roots, &self.repos, &self.writable, &self.hooks, checks);
+        let warnings = warnings(&self.roots, &self.repos, &self.cut_short, &self.writable, &self.hooks, checks);
         self.warn(warnings);
         self.pending = None;
     }
@@ -136,22 +162,40 @@ impl Drop for Guard {
     }
 }
 
-/// What changed since `repos`, `writable` and `hooks` were found in `roots`, and config
-/// checks' `(path, advice, changed parts)`.
+/// What changed since `repos`, `writable` and `hooks` were found in `roots` (of which
+/// `cut_short` weren't searched completely), and config checks' `(path, advice, changed
+/// parts)`.
 fn warnings(
     roots: &[PathBuf],
     repos: &[PathBuf],
+    cut_short: &[PathBuf],
     writable: &[(PathBuf, Snapshot)],
     hooks: &[(PathBuf, Snapshot)],
     checks: impl Iterator<Item = (String, String, Vec<String>)>,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
-    for repo in find(roots).into_iter().filter(|p| !repos.contains(p)) {
+    let (found, still_cut_short) = find(roots);
+    for repo in found.into_iter().filter(|r| !repos.contains(r) || exposed(r, repos, writable)) {
+        let what = if repos.contains(&repo) {
+            "A git repository whose path is too long to mount it read-only, so the container could change it, is"
+        } else if cut_short.iter().any(|root| repo.starts_with(root)) {
+            // It may have been there all along.
+            "A git repository that wasn't found before the run, so the container could change it, is"
+        } else {
+            "A git repository was created in the container"
+        };
         warnings.push(format!(
-            "A git repository was created in the container at {}. Git on Windows (including VS Code) runs its \
-             hooks and settings such as core.fsmonitor, so check its config and hooks (and those of the folder it \
-             points to, if it's a .git file or has a commondir file) before using it there, or delete it.",
+            "{what} at {}. Git on Windows (including VS Code) runs its hooks and settings such as core.fsmonitor, \
+             so check its config and hooks (and those of the folder it points to, if it's a .git file or has a \
+             commondir file) before using it there, or delete it.",
             repo.display()
+        ));
+    }
+    for root in still_cut_short {
+        warnings.push(format!(
+            "{} has more than {MAX_FOLDERS} folders, so not all of it was searched for git repositories created in \
+             the container. Check the config and hooks of any you don't recognize before using git there.",
+            root.display()
         ));
     }
     for (repo, before) in writable {
@@ -188,6 +232,9 @@ fn warnings(
 struct State {
     roots: Vec<PathBuf>,
     repos: Vec<PathBuf>,
+    /// Not in the states of version 1.1.0 and earlier.
+    #[serde(default)]
+    cut_short: Vec<PathBuf>,
     /// Not in the states of version 1.1.0 and earlier.
     #[serde(default)]
     writable: Vec<(PathBuf, Snapshot)>,
@@ -283,34 +330,54 @@ fn diff(before: &Snapshot, now: &Snapshot) -> Vec<String> {
 }
 
 /// Every `.git` and bare repository in `roots` (which can be one), breadth-first, skipping
-/// [`SKIPPED`] folders.
-fn find(roots: &[PathBuf]) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
-    let mut visited = 0;
-    while let Some((dir, depth)) = queue.pop_front() {
-        visited += 1;
-        if visited > MAX_FOLDERS {
-            break;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        let mut names = BTreeSet::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_lowercase();
-            if let Ok(kind) = entry.file_type() {
-                if name == ".git" {
-                    found.push(entry.path());
-                } else if kind.is_dir() && depth < MAX_DEPTH && !SKIPPED.contains(&name.as_str()) {
-                    queue.push_back((entry.path(), depth + 1));
-                }
+/// [`SKIPPED`] folders, and the roots with more than [`MAX_FOLDERS`] folders, where the search
+/// was cut short.
+fn find(roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut found, mut cut_short) = (Vec::new(), Vec::new());
+    for root in roots {
+        let mut queue = VecDeque::from([root.clone()]);
+        let mut visited = 0;
+        while let Some(dir) = queue.pop_front() {
+            visited += 1;
+            if visited > MAX_FOLDERS {
+                cut_short.push(root.clone());
+                break;
             }
-            names.insert(name);
-        }
-        if is_git_dir(&names) {
-            found.push(dir);
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            let mut names = BTreeSet::new();
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                if let Ok(kind) = entry.file_type() {
+                    if name == ".git" {
+                        found.push(entry.path());
+                    } else if kind.is_dir() && !SKIPPED.contains(&name.as_str()) {
+                        queue.push_back(entry.path());
+                    }
+                }
+                names.insert(name);
+            }
+            if is_git_dir(&names) {
+                found.push(dir);
+            }
         }
     }
-    found
+    (found, cut_short)
+}
+
+/// Whether `repo` is mounted read-only: it isn't one of the `writable` ones, and the container
+/// can start with its path mounted. Paths in a WSL distro are served over NFS instead, without
+/// the limit.
+fn is_mounted(repo: &Path, writable: &[(PathBuf, Snapshot)]) -> bool {
+    let path = repo.to_string_lossy();
+    let fits = wsl_path(&path).is_some() || path.encode_utf16().count() <= MAX_MOUNT_PATH;
+    fits && !writable.iter().any(|(w, _)| w == repo)
+}
+
+/// Whether the container can change `repo` only because its path is too long: it isn't one of
+/// the `writable` ones, and neither it nor a repository it's in is mounted read-only.
+fn exposed(repo: &Path, repos: &[PathBuf], writable: &[(PathBuf, Snapshot)]) -> bool {
+    !writable.iter().any(|(w, _)| w == repo)
+        && !repos.iter().any(|outer| repo.starts_with(outer) && is_mounted(outer, writable))
 }
 
 /// Whether git may use a folder with entries `names` (in lower case) as a repository, whatever
@@ -396,9 +463,9 @@ fn with_husky(hooks: PathBuf) -> Vec<PathBuf> {
 /// container could point one at a network path, which Windows would then open.
 fn listing(folder: &Path) -> Snapshot {
     let mut found = Snapshot::new();
-    let mut queue = VecDeque::from([(folder.to_path_buf(), 0)]);
+    let mut queue = VecDeque::from([folder.to_path_buf()]);
     let mut visited = 0;
-    while let Some((dir, depth)) = queue.pop_front() {
+    while let Some(dir) = queue.pop_front() {
         visited += 1;
         if visited > MAX_FOLDERS {
             break;
@@ -410,8 +477,8 @@ fn listing(folder: &Path) -> Snapshot {
             let Ok(kind) = entry.file_type() else { continue };
             let print = if kind.is_symlink() { stamp(&path) } else { fingerprint(&path) };
             found.insert(path.strip_prefix(folder).unwrap_or(&path).to_string_lossy().into_owned(), print);
-            if kind.is_dir() && depth < MAX_DEPTH && name != ".git" && !SKIPPED.contains(&name.as_str()) {
-                queue.push_back((path, depth + 1));
+            if kind.is_dir() && name != ".git" && !SKIPPED.contains(&name.as_str()) {
+                queue.push_back(path);
             }
         }
     }

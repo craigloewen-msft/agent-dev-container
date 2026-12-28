@@ -55,6 +55,14 @@ A bare repository is any folder that git would use as one, whatever its name: it
 itself, or has work trees in it, stays writable, since the agent works in there. The `.git`
 of those work trees, and git's `worktrees\<name>` folders for them, are still read-only.
 
+Up to 100,000 folders of each share are searched. You're warned before the run and when it
+ends if a share has more: repositories that weren't found are writable in the container, so
+share a smaller folder.
+
+A repository whose `.git` (or own folder, if it's bare) has a Windows path longer than 259
+characters can't be mounted read-only. The run still starts, but the repository is writable
+in the container, and you're warned before the run and when it ends.
+
 When the run ends, `src/guard.rs` warns (it doesn't undo anything) about:
 
 * **a repository created in the container** (`git init`, `clone`, a planted `.git` or bare
@@ -69,6 +77,5 @@ When the run ends, `src/guard.rs` warns (it doesn't undo anything) about:
 
 Not covered: a repository created in the container that VS Code opens *during* the session
 (the warning only comes at exit), repositories inside skipped folders, behind links to
-folders, more than 12 folders deep or past the first 100,000 folders, and other files that
-Windows tools run, such as `.vscode/settings.json` and tasks, `.envrc` and `package.json`
-scripts.
+folders or past the first 100,000 folders of a share, and other files that Windows tools
+run, such as `.vscode/settings.json` and tasks, `.envrc` and `package.json` scripts.
