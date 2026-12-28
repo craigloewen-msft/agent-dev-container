@@ -207,8 +207,8 @@ fn hint(session: &Session) -> Result<String> {
          changes and asked to approve them (nothing in the file is used until they do); if they approve, \
          the container image is rebuilt from it for their next run. Tell the user when you've changed it, \
          and that they need to exit and start again to use it. \
-         Every .git folder is read-only: git status, diff, log and blame work, but you can't commit, stage, \
-         stash, switch branches or change git config. Leave your changes in the working tree for the user."
+         Every .git folder and bare repository is read-only: git status, diff, log and blame work, but you can't \
+         commit, stage, stash, switch branches or change git config. Leave your changes in the working tree for the user."
     ))
 }
 

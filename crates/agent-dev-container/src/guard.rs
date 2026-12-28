@@ -2,12 +2,14 @@
 //! the agent's shared config ([Check]).
 //!
 //! Git runs programs named in a repository's hooks and config (`core.fsmonitor` runs on
-//! every `git status`, including VS Code's background refresh). So every `.git` in the
-//! read-write shares is mounted read-only, and what the container can still do is reported
-//! when the run ends:
+//! every `git status`, including VS Code's background refresh). So every `.git` and bare
+//! repository in the read-write shares is mounted read-only, and what the container can still
+//! do is reported when the run ends:
 //!
-//! * a new repository (`git init`, `git clone`, a planted `.git`), whose hooks and config
-//!   git on Windows would trust, since its files belong to the user;
+//! * a new repository (`git init`, `git clone`, a planted `.git` or bare repository), whose
+//!   hooks and config git on Windows would trust, since its files belong to the user;
+//! * changes to the hooks and config of a bare repository that has to stay writable
+//!   ([`must_stay_writable`]);
 //! * changes to a `core.hooksPath` folder in the work tree (e.g. `.husky`), whose hooks run
 //!   on the next commit on Windows. For Husky 9's `.husky/_`, that includes `.husky`.
 //!
@@ -20,6 +22,7 @@
 
 use crate::devcontainer::{data_dir, Messages};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -39,8 +42,10 @@ type Listing = BTreeMap<String, (u64, Option<SystemTime>)>;
 
 pub(crate) struct Guard {
     roots: Vec<PathBuf>,
-    /// Each `.git` (folder or gitfile) found before the run.
+    /// Each `.git` (folder or gitfile) and bare repository found before the run.
     repos: Vec<PathBuf>,
+    /// The `repos` that stay writable, with their [`settings`] before the run.
+    writable: Vec<(PathBuf, Snapshot)>,
     /// Each folder in a share that `core.hooksPath` runs hooks from, as it was before the run.
     hooks: Vec<(PathBuf, Listing)>,
     checks: Vec<Check>,
@@ -55,17 +60,25 @@ pub(crate) struct Guard {
 pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Messages>) -> Guard {
     let roots: Vec<PathBuf> = readwrite.iter().map(PathBuf::from).collect();
     let repos = find(&roots);
+    let writable = repos
+        .iter()
+        .filter(|repo| must_stay_writable(repo, &roots, &repos))
+        .map(|repo| (repo.clone(), settings(repo)))
+        .collect();
     let hooks = hooks_paths(&repos)
         .into_iter()
         .flatten()
         .flat_map(with_husky)
         .filter(|folder| roots.iter().any(|r| folder.starts_with(r)))
+        // Work trees of one repository can share a folder.
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .map(|folder| {
             let listing = listing(&folder);
             (folder, listing)
         })
         .collect();
-    let mut guard = Guard { roots, repos, hooks, checks, messages, reported: false, pending: None };
+    let mut guard = Guard { roots, repos, writable, hooks, checks, messages, reported: false, pending: None };
     let dir = data_dir().join("pending");
     for state in unfinished(&dir) {
         // A config check is compared with this run's, taken just now.
@@ -74,13 +87,14 @@ pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Me
                 guard.checks.iter().find(|c| c.path == *path).map_or_else(Vec::new, |c| diff(before, &c.before));
             (path.clone(), advice.clone(), changed)
         });
-        let warnings = warnings(&state.roots, &state.repos, &state.hooks, checks);
+        let warnings = warnings(&state.roots, &state.repos, &state.writable, &state.hooks, checks);
         guard
             .warn(warnings.into_iter().map(|w| format!("An earlier run didn't end cleanly, so it's checked now: {w}")));
     }
     let state = State {
         roots: guard.roots.clone(),
         repos: guard.repos.clone(),
+        writable: guard.writable.clone(),
         hooks: guard.hooks.clone(),
         checks: guard.checks.iter().map(|c| (c.path.clone(), c.advice.clone(), c.before.clone())).collect(),
     };
@@ -89,9 +103,10 @@ pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Me
 }
 
 impl Guard {
-    /// The `.git` folders and gitfiles to mount read-only.
+    /// The `.git` folders, gitfiles and bare repositories to mount read-only.
     pub(crate) fn readonly_paths(&self) -> Vec<String> {
-        self.repos.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+        let writable = |repo: &PathBuf| self.writable.iter().any(|(w, _)| w == repo);
+        self.repos.iter().filter(|r| !writable(r)).map(|p| p.to_string_lossy().into_owned()).collect()
     }
 
     /// Warns about what the container left that git on Windows would run. Runs once, when
@@ -101,7 +116,7 @@ impl Guard {
             return;
         }
         let checks = self.checks.iter().map(|c| (c.path.clone(), c.advice.clone(), c.changed()));
-        let warnings = warnings(&self.roots, &self.repos, &self.hooks, checks);
+        let warnings = warnings(&self.roots, &self.repos, &self.writable, &self.hooks, checks);
         self.warn(warnings);
         self.pending = None;
     }
@@ -122,22 +137,34 @@ impl Drop for Guard {
     }
 }
 
-/// What changed since `repos` and `hooks` were found in `roots`, and config checks'
-/// `(path, advice, changed parts)`.
+/// What changed since `repos`, `writable` and `hooks` were found in `roots`, and config
+/// checks' `(path, advice, changed parts)`.
 fn warnings(
     roots: &[PathBuf],
     repos: &[PathBuf],
+    writable: &[(PathBuf, Snapshot)],
     hooks: &[(PathBuf, Listing)],
     checks: impl Iterator<Item = (String, String, Vec<String>)>,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
-    for dot_git in find(roots).into_iter().filter(|p| !repos.contains(p)) {
+    for repo in find(roots).into_iter().filter(|p| !repos.contains(p)) {
         warnings.push(format!(
             "A git repository was created in the container at {}. Git on Windows (including VS Code) runs its \
-             hooks and settings such as core.fsmonitor, so check its .git\\config and .git\\hooks before using it \
-             there, or delete it.",
-            dot_git.display()
+             hooks and settings such as core.fsmonitor, so check its config and hooks (and those of the folder it \
+             points to, if it's a .git file or has a commondir file) before using it there, or delete it.",
+            repo.display()
         ));
+    }
+    for (repo, before) in writable {
+        let changed = diff(before, &settings(repo));
+        if !changed.is_empty() {
+            warnings.push(format!(
+                "The git repository {} changed during the session ({}). Git on Windows (including VS Code) runs its \
+                 hooks and settings such as core.fsmonitor, so review them before using it there.",
+                repo.display(),
+                changed.join(", ")
+            ));
+        }
     }
     for (folder, before) in hooks {
         if listing(folder) != *before {
@@ -161,6 +188,9 @@ fn warnings(
 struct State {
     roots: Vec<PathBuf>,
     repos: Vec<PathBuf>,
+    /// Not in the states of version 1.1.0 and earlier.
+    #[serde(default)]
+    writable: Vec<(PathBuf, Snapshot)>,
     hooks: Vec<(PathBuf, Listing)>,
     /// Each config check's path, advice and snapshot.
     checks: Vec<(String, String, Snapshot)>,
@@ -250,7 +280,8 @@ fn diff(before: &Snapshot, now: &Snapshot) -> Vec<String> {
     parts.into_iter().filter(|p| before.get(*p) != now.get(*p)).cloned().collect()
 }
 
-/// Every `.git` in `roots`, breadth-first, skipping [`SKIPPED`] folders.
+/// Every `.git` and bare repository in `roots` (which can be one), breadth-first, skipping
+/// [`SKIPPED`] folders.
 fn find(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
@@ -261,17 +292,60 @@ fn find(roots: &[PathBuf]) -> Vec<PathBuf> {
             break;
         }
         let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let mut names = BTreeSet::new();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_lowercase();
-            let Ok(kind) = entry.file_type() else { continue };
-            if name == ".git" {
-                found.push(entry.path());
-            } else if kind.is_dir() && depth < MAX_DEPTH && !SKIPPED.contains(&name.as_str()) {
-                queue.push_back((entry.path(), depth + 1));
+            if let Ok(kind) = entry.file_type() {
+                if name == ".git" {
+                    found.push(entry.path());
+                } else if kind.is_dir() && depth < MAX_DEPTH && !SKIPPED.contains(&name.as_str()) {
+                    queue.push_back((entry.path(), depth + 1));
+                }
             }
+            names.insert(name);
+        }
+        if is_git_dir(&names) {
+            found.push(dir);
         }
     }
     found
+}
+
+/// Whether git may use a folder with entries `names` (in lower case) as a repository, whatever
+/// the folder is called. A `commondir` file names the folder that has the rest. Git also
+/// checks what's in `HEAD`, which the container could fix up later.
+fn is_git_dir(names: &BTreeSet<String>) -> bool {
+    let has = |name: &str| names.contains(name);
+    has("head") && (has("commondir") || (has("objects") && has("refs")))
+}
+
+fn is_dot_git(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+}
+
+/// Whether making `repo` read-only would keep the container from its work: it's a share
+/// itself, or a bare repository with work trees in it. Only a `.git` tells of a work tree:
+/// git's own `worktrees/<name>` folders look like bare repositories.
+fn must_stay_writable(repo: &Path, roots: &[PathBuf], repos: &[PathBuf]) -> bool {
+    roots.iter().any(|root| root == repo)
+        || repos.iter().any(|other| other != repo && is_dot_git(other) && other.starts_with(repo))
+}
+
+/// A fingerprint of each file in git directory `repo` that can make git run a program. It's
+/// of the contents, since the container can set a file's modified time.
+fn settings(repo: &Path) -> Snapshot {
+    let hooks = fs::read_dir(repo.join("hooks")).into_iter().flatten().flatten();
+    let hooks = hooks.map(|hook| format!("hooks\\{}", hook.file_name().to_string_lossy()));
+    ["config", "config.worktree", "commondir"]
+        .map(String::from)
+        .into_iter()
+        .chain(hooks)
+        .filter_map(|file| {
+            let contents = fs::read(repo.join(&file)).ok()?;
+            let hash = Sha256::digest(contents).iter().map(|b| format!("{b:02x}")).collect();
+            Some((file, hash))
+        })
+        .collect()
 }
 
 /// Each repository's [`hooks_path`], in the order of `repos`. Looked up in parallel, up to
@@ -280,8 +354,8 @@ fn hooks_paths(repos: &[PathBuf]) -> Vec<Option<PathBuf>> {
     let next = AtomicUsize::new(0);
     let worker = || {
         let mut found = Vec::new();
-        while let Some((i, dot_git)) = repos.iter().enumerate().nth(next.fetch_add(1, Ordering::Relaxed)) {
-            found.push((i, hooks_path(dot_git)));
+        while let Some((i, repo)) = repos.iter().enumerate().nth(next.fetch_add(1, Ordering::Relaxed)) {
+            found.push((i, hooks_path(repo)));
         }
         found
     };
@@ -294,18 +368,19 @@ fn hooks_paths(repos: &[PathBuf]) -> Vec<Option<PathBuf>> {
     found.into_iter().map(|(_, folder)| folder).collect()
 }
 
-/// The repository's `core.hooksPath` folder, if it sets one.
-fn hooks_path(dot_git: &Path) -> Option<PathBuf> {
-    let work_tree = dot_git.parent()?;
+/// The repository's `core.hooksPath` folder, if it sets one. It's relative to the work tree,
+/// or to a bare repository itself.
+fn hooks_path(repo: &Path) -> Option<PathBuf> {
+    let base = if is_dot_git(repo) { repo.parent()? } else { repo };
     let output = Command::new("git")
         .arg("-C")
-        .arg(work_tree)
+        .arg(base)
         .args(["config", "--get", "core.hooksPath"])
         .env_remove("GIT_DIR")
         .output()
         .ok()?;
     let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (output.status.success() && !value.is_empty()).then(|| work_tree.join(value))
+    (output.status.success() && !value.is_empty()).then(|| base.join(value))
 }
 
 /// The hooks folder, and the one above it when it's Husky 9's `_`, whose scripts run the

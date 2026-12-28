@@ -486,8 +486,8 @@ impl Sandbox {
         }
         let shared = !mounts.is_empty();
         mounts.add(paths::host_path(&shim::dir())?, Access::ReadOnly);
-        // Every .git in the read-write shares is read-only, so the container can't plant hooks
-        // or settings that git on Windows would run.
+        // Every .git and bare repository in the read-write shares is read-only, so the container
+        // can't plant hooks or settings that git on Windows would run.
         let (readwrite, _) = mounts.clone().into_lists();
         let guard = guard::scan(&readwrite, checks, self.messages.clone());
         for path in guard.readonly_paths() {

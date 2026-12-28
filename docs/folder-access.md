@@ -40,22 +40,29 @@ container sees only the shared paths and the directories leading to them.
 
 Git on Windows runs programs named in a repository's hooks and config: `core.fsmonitor` on
 every `git status`, including VS Code's background refresh. Hooks, pagers, filter drivers
-and `sshCommand` work the same way. So every `.git` in a read-write share (found before the
-run, skipping `node_modules`, `target` and virtual environments) is mounted **read-only**,
-and the container can't remount it. It still works for `git status`, `diff`, `log` and
-`blame`. Commit, stage, stash, switch branches and `git config` fail: the agent is told to
-leave its changes in the working tree for you to commit.
+and `sshCommand` work the same way. So every `.git` and bare repository in a read-write
+share (found before the run, skipping `node_modules`, `target` and virtual environments) is
+mounted **read-only**, and the container can't remount it. It still works for `git status`,
+`diff`, `log` and `blame`. Commit, stage, stash, switch branches and `git config` fail: the
+agent is told to leave its changes in the working tree for you to commit.
+
+A bare repository is any folder that git would use as one, whatever its name: it has a
+`HEAD`, and either `objects` and `refs` or a `commondir`. One that is the shared folder
+itself, or has work trees in it, stays writable, since the agent works in there. The `.git`
+of those work trees, and git's `worktrees\<name>` folders for them, are still read-only.
 
 When the run ends, `src/guard.rs` warns (it doesn't undo anything) about:
 
-* **a repository created in the container** (`git init`, `clone`, a planted `.git`). Its
-  files belong to you, so git on Windows trusts its hooks and settings. Check them before
-  using it, or delete it.
+* **a repository created in the container** (`git init`, `clone`, a planted `.git` or bare
+  repository). Its files belong to you, so git on Windows trusts its hooks and settings.
+  Check them before using it, or delete it.
+* **changed hooks or settings of a bare repository that stayed writable**.
 * **changes to a `core.hooksPath` folder** in the work tree (e.g. `.husky`). Those hooks
   run at your next commit. Husky 9 sets it to `.husky/_`, whose scripts run the hooks in
   `.husky`, so both folders are checked.
 
 Not covered: a repository created in the container that VS Code opens *during* the session
-(the warning only comes at exit), repositories inside skipped folders, and other files that
+(the warning only comes at exit), repositories inside skipped folders, behind links to
+folders, more than 12 folders deep or past the first 100,000 folders, and other files that
 Windows tools run, such as `.vscode/settings.json` and tasks, `.envrc` and `package.json`
 scripts.
