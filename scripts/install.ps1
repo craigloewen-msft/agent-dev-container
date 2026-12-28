@@ -26,10 +26,19 @@ try {
     Remove-Item $zip -ErrorAction SilentlyContinue
 }
 
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-if (($userPath -split ';') -notcontains $dir) {
-    [Environment]::SetEnvironmentVariable('Path', ((@($userPath, $dir) | Where-Object { $_ }) -join ';'), 'User')
-    $env:Path += ";$dir"
-    Write-Host "Added $dir to your PATH (open a new terminal to use it elsewhere)"
+# Read PATH unexpanded and keep its registry type, so entries such as %USERPROFILE%\bin stay as written.
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')  # opens it if it exists
+try {
+    if (($key.GetValue('Path') -split ';') -notcontains $dir) {
+        $userPath = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+        $kind = if ($null -eq $userPath) { 'ExpandString' } else { $key.GetValueKind('Path') }
+        $key.SetValue('Path', ((@($userPath, $dir) | Where-Object { $_ }) -join ';'), $kind)
+        # Clearing a variable that doesn't exist changes nothing, but tells Windows the environment changed.
+        [Environment]::SetEnvironmentVariable('AGENT_DEV_CONTAINER_UNUSED', [NullString]::Value, 'User')
+        $env:Path += ";$dir"
+        Write-Host "Added $dir to your PATH (open a new terminal to use it elsewhere)"
+    }
+} finally {
+    $key.Dispose()
 }
 Write-Host "Installed agent-dev-container in $dir. In a project folder, run: agent-dev-container claude"
