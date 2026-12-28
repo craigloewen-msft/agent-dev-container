@@ -36,9 +36,8 @@ const MAX_DEPTH: usize = 12;
 const MAX_FOLDERS: usize = 100_000;
 /// How many `git` processes run at once.
 const MAX_GIT: usize = 8;
-
-/// A folder's entries: name, size and modified time.
-type Listing = BTreeMap<String, (u64, Option<SystemTime>)>;
+/// Larger files are compared by size and time, so they can't hold up the end of a run.
+const MAX_HASHED: u64 = 64 << 20;
 
 pub(crate) struct Guard {
     roots: Vec<PathBuf>,
@@ -47,7 +46,7 @@ pub(crate) struct Guard {
     /// The `repos` that stay writable, with their [`settings`] before the run.
     writable: Vec<(PathBuf, Snapshot)>,
     /// Each folder in a share that `core.hooksPath` runs hooks from, as it was before the run.
-    hooks: Vec<(PathBuf, Listing)>,
+    hooks: Vec<(PathBuf, Snapshot)>,
     checks: Vec<Check>,
     messages: Option<Messages>,
     reported: bool,
@@ -143,7 +142,7 @@ fn warnings(
     roots: &[PathBuf],
     repos: &[PathBuf],
     writable: &[(PathBuf, Snapshot)],
-    hooks: &[(PathBuf, Listing)],
+    hooks: &[(PathBuf, Snapshot)],
     checks: impl Iterator<Item = (String, String, Vec<String>)>,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
@@ -166,14 +165,15 @@ fn warnings(
             ));
         }
     }
-    for (folder, before) in hooks {
-        if listing(folder) != *before {
-            warnings.push(format!(
-                "The git hooks in {} changed during the session. Git on Windows runs them, so review them before \
-                 your next commit.",
-                folder.display()
-            ));
-        }
+    let changed: Vec<&PathBuf> =
+        hooks.iter().filter(|(folder, before)| listing(folder) != *before).map(|(folder, _)| folder).collect();
+    // A folder inside another one that changed is part of that one's warning.
+    for folder in changed.iter().filter(|f| !changed.iter().any(|other| f != &other && f.starts_with(other))) {
+        warnings.push(format!(
+            "The git hooks in {} changed during the session. Git on Windows runs them, so review them before \
+             your next commit.",
+            folder.display()
+        ));
     }
     for (path, advice, changed) in checks {
         if !changed.is_empty() {
@@ -191,7 +191,9 @@ struct State {
     /// Not in the states of version 1.1.0 and earlier.
     #[serde(default)]
     writable: Vec<(PathBuf, Snapshot)>,
-    hooks: Vec<(PathBuf, Listing)>,
+    // Not named `hooks`: versions up to 1.1.0 kept sizes and times there.
+    #[serde(default, rename = "hook_files")]
+    hooks: Vec<(PathBuf, Snapshot)>,
     /// Each config check's path, advice and snapshot.
     checks: Vec<(String, String, Snapshot)>,
 }
@@ -390,13 +392,48 @@ fn with_husky(hooks: PathBuf) -> Vec<PathBuf> {
     std::iter::once(hooks).chain(above).collect()
 }
 
-fn listing(folder: &Path) -> Listing {
-    let Ok(entries) = fs::read_dir(folder) else { return Listing::new() };
-    entries
-        .flatten()
-        .filter_map(|e| {
-            let meta = e.metadata().ok()?;
-            Some((e.file_name().to_string_lossy().into_owned(), (meta.len(), meta.modified().ok())))
-        })
-        .collect()
+/// What's in `folder` and its subfolders, except [`SKIPPED`] ones. Links aren't followed: the
+/// container could point one at a network path, which Windows would then open.
+fn listing(folder: &Path) -> Snapshot {
+    let mut found = Snapshot::new();
+    let mut queue = VecDeque::from([(folder.to_path_buf(), 0)]);
+    let mut visited = 0;
+    while let Some((dir, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > MAX_FOLDERS {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let Ok(kind) = entry.file_type() else { continue };
+            let print = if kind.is_symlink() { stamp(&path) } else { fingerprint(&path) };
+            found.insert(path.strip_prefix(folder).unwrap_or(&path).to_string_lossy().into_owned(), print);
+            if kind.is_dir() && depth < MAX_DEPTH && name != ".git" && !SKIPPED.contains(&name.as_str()) {
+                queue.push_back((path, depth + 1));
+            }
+        }
+    }
+    found
+}
+
+/// A hash of the file's contents, since the container can fake its size and time. Those are
+/// used only if it can't be read or is over [`MAX_HASHED`].
+pub(crate) fn fingerprint(path: &Path) -> String {
+    match fs::metadata(path) {
+        Err(_) => "gone".into(),
+        Ok(meta) if meta.is_dir() => "folder".into(),
+        // Not opened: a pipe in a distro looks like this, and opening one waits forever.
+        Ok(meta) if meta.len() == 0 => "empty".into(),
+        Ok(meta) if meta.len() > MAX_HASHED => stamp(path),
+        Ok(_) => fs::read(path)
+            .map_or_else(|_| stamp(path), |bytes| Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect()),
+    }
+}
+
+/// The size, time and target of a file or link, without opening it.
+fn stamp(path: &Path) -> String {
+    let meta = fs::symlink_metadata(path).ok().map(|m| (m.len(), m.modified().ok()));
+    format!("{meta:?} {:?}", fs::read_link(path).ok())
 }

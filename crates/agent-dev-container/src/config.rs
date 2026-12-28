@@ -1,7 +1,7 @@
 //! Host configuration shared live with the container: the agent in the container uses
 //! the same config files as the tool on Windows, on every run and in every container.
 
-use crate::guard::{Check, Snapshot};
+use crate::guard::{fingerprint, Check, Snapshot};
 use crate::paths;
 use crate::shim::quote;
 use crate::{Error, Result};
@@ -171,7 +171,7 @@ impl HostConfig {
             }
             let dir = path.clone();
             checks.push(Check::new(host.clone(), advice, move || {
-                protected(&dir, names).iter().map(|p| (name(p), stamp(p))).collect()
+                protected(&dir, names).iter().map(|p| (name(p), fingerprint(p))).collect()
             }));
         }
         for &(rel, parts, advice) in &self.watched {
@@ -251,15 +251,6 @@ fn readable(path: &Path) -> bool {
 
 fn name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
-}
-
-/// A file's size and modified time. Read-only folders can't change, so a folder is just there.
-fn stamp(path: &Path) -> String {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => "folder".into(),
-        Ok(meta) => format!("{} bytes, modified {:?}", meta.len(), meta.modified().ok()),
-        Err(_) => "gone".into(),
-    }
 }
 
 /// `rel` as a clean `/`-separated relative path, or an error.

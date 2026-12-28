@@ -9,6 +9,7 @@ use crate::sandbox::Run;
 use crate::{shim, supported, Sandbox};
 use mxc_sdk::v1::{ContainerRequest, NetworkAction, NetworkPortPolicy, NetworkProtocol};
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -146,7 +147,7 @@ fn code_left_for_windows_to_run_is_reported() {
     // The repository's hooks folder, what is written during the run, and the path the user is
     // warned about.
     type Row = (&'static str, &'static str, &'static [&'static str], Option<&'static str>);
-    let rows: [Row; 8] = [
+    let rows: [Row; 10] = [
         ("an edited file isn't", ".husky", &[r"app\main.rs"], None),
         ("a new repository", ".husky", &[r"app\new\.git\config"], Some(r"app\new\.git")),
         (
@@ -165,12 +166,22 @@ fn code_left_for_windows_to_run_is_reported() {
         ("a changed hook outside .git", ".husky", &[r"app\.husky\pre-commit"], Some(r"app\.husky")),
         ("a hook that Husky 9 runs", ".husky/_", &[r"app\.husky\pre-commit"], Some(r"app\.husky")),
         ("a new entry in an agent's config", ".husky", &[r"config\hooks.json"], Some("config")),
+        (
+            "a hook edited in place, keeping its size and time",
+            ".husky",
+            &[r"app\.husky\lib\run.sh"],
+            Some(r"app\.husky"),
+        ),
+        ("an agent's config file edited the same way", ".husky", &[r"config\settings.json"], Some("config")),
     ];
     for (i, (rule, hooks, written, reported)) in rows.into_iter().enumerate() {
         let root = scratch(&format!("report-{i}"));
         let app = root.join("app");
         write(app.join(hooks).join("commit-msg"), "");
         write(app.join(r"trees\main\.git"), "gitdir: ../worktrees/main");
+        for existing in [r"app\.husky\lib\run.sh", r"config\settings.json"] {
+            write(root.join(existing), "initial");
+        }
         for args in [&["init", "-q"][..], &["config", "core.hooksPath", hooks], &["init", "-q", "--bare", "trees"]] {
             assert!(Command::new("git").arg("-C").arg(&app).args(args).status().unwrap().success());
         }
@@ -184,7 +195,12 @@ fn code_left_for_windows_to_run_is_reported() {
         messages.lock().unwrap().clear();
 
         for file in written {
-            write(root.join(file), "changed");
+            let file = root.join(file);
+            let time = file.metadata().and_then(|meta| meta.modified());
+            write(file.clone(), "changed");
+            if let Ok(time) = time {
+                File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+            }
         }
         run.guard.report();
 

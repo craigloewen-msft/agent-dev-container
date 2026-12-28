@@ -61,9 +61,11 @@ When the run ends, `src/guard.rs` warns (it doesn't undo anything) about:
   repository). Its files belong to you, so git on Windows trusts its hooks and settings.
   Check them before using it, or delete it.
 * **changed hooks or settings of a bare repository that stayed writable**.
-* **changes to a `core.hooksPath` folder** in the work tree (e.g. `.husky`). Those hooks
-  run at your next commit. Husky 9 sets it to `.husky/_`, whose scripts run the hooks in
-  `.husky`, so both folders are checked.
+* **changes to a `core.hooksPath` folder** in the work tree (e.g. `.husky`) and its
+  subfolders (with the same ones skipped). Those hooks run at your next commit. Husky 9 sets
+  it to `.husky/_`, whose scripts run the hooks in `.husky`, so both folders are checked.
+  Files are compared by their contents, or by size and date if they're over 64 MiB or can't
+  be read. Links are compared, but not the files they lead to.
 
 Not covered: a repository created in the container that VS Code opens *during* the session
 (the warning only comes at exit), repositories inside skipped folders, behind links to
