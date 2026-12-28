@@ -38,6 +38,7 @@ Everything is under `%LOCALAPPDATA%\agent-dev-container\`:
 | `images\` | Built dev container images by content hash (`<hash>.json`, plus a `<hash>.tar` when built outside a store), and `index.json`: each definition file's current image and last `--rebuild` |
 | `store\` | MXC's image stores (`slot-<n>\storage.vhdx`), where images are built (listed in `slot-<n>\images.txt`) or imported, and runs run containers: each run leases the first one no other run holds (`slot-<n>.lock`) |
 | `runs\` | The runs whose containers are running (`<session>.json`, held by `<session>.lock`), for `--attach` |
+| `pending\` | What each run's git and config checks compare against (`<id>.json`, held by `<id>.lock`), removed once the run has been checked. If a run doesn't end cleanly, the next run checks it |
 | `features\` | Downloaded Features |
 | `approved\` | The approved version of each definition file (`<key>.json`), and the files its image build reads (`<key>\`, by hash) |
 
