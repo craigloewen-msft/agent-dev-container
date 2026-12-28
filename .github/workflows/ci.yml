@@ -35,7 +35,7 @@ jobs:
             exit 1
           fi
 
-  # The PTY shim's suite runs the shim, which is a Linux program.
+  # The PTY shim is a Linux program: on Windows its code is compiled out, so it's linted and tested here.
   terminal:
     runs-on: ubuntu-latest
     steps:
@@ -44,5 +44,7 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustup default stable
+          rustup component add clippy
       - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p agent-dev-container-pty-shim -p agent-dev-container-protocol --all-targets --locked
       - run: cargo test -p agent-dev-container-pty-shim --locked
