@@ -131,18 +131,20 @@ fn only_allowed_public_addresses_can_be_reached() {
 
 #[test]
 fn code_left_for_windows_to_run_is_reported() {
-    // What happens during the run, and the path the user is warned about.
-    let rows: [(&str, &str, Option<&str>); 4] = [
-        ("an edited file isn't", r"app\main.rs", None),
-        ("a new repository", r"app\new\.git\config", Some(r"app\new\.git")),
-        ("a changed hook outside .git", r"app\.husky\pre-commit", Some(r"app\.husky")),
-        ("a new entry in an agent's config", r"config\hooks.json", Some("config")),
+    // The repository's hooks folder, what is written during the run, and the path the user is
+    // warned about.
+    let rows: [(&str, &str, &str, Option<&str>); 5] = [
+        ("an edited file isn't", ".husky", r"app\main.rs", None),
+        ("a new repository", ".husky", r"app\new\.git\config", Some(r"app\new\.git")),
+        ("a changed hook outside .git", ".husky", r"app\.husky\pre-commit", Some(r"app\.husky")),
+        ("a hook that Husky 9 runs", ".husky/_", r"app\.husky\pre-commit", Some(r"app\.husky")),
+        ("a new entry in an agent's config", ".husky", r"config\hooks.json", Some("config")),
     ];
-    for (i, (rule, written, reported)) in rows.into_iter().enumerate() {
+    for (i, (rule, hooks, written, reported)) in rows.into_iter().enumerate() {
         let root = scratch(&format!("report-{i}"));
         let app = root.join("app");
-        write(app.join(r".husky\commit-msg"), "");
-        for args in [&["init", "-q"][..], &["config", "core.hooksPath", ".husky"]] {
+        write(app.join(hooks).join("commit-msg"), "");
+        for args in [&["init", "-q"][..], &["config", "core.hooksPath", hooks]] {
             assert!(Command::new("git").arg("-C").arg(&app).args(args).status().unwrap().success());
         }
         let messages = Arc::new(Mutex::new(Vec::new()));

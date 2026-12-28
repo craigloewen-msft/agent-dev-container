@@ -9,7 +9,7 @@
 //! * a new repository (`git init`, `git clone`, a planted `.git`), whose hooks and config
 //!   git on Windows would trust, since its files belong to the user;
 //! * changes to a `core.hooksPath` folder in the work tree (e.g. `.husky`), whose hooks run
-//!   on the next commit on Windows.
+//!   on the next commit on Windows. For Husky 9's `.husky/_`, that includes `.husky`.
 //!
 //! Config checks report changes to shared config files that the agent on Windows would run,
 //! such as its MCP servers. Nothing is undone: the user is warned and decides.
@@ -41,7 +41,7 @@ pub(crate) struct Guard {
     roots: Vec<PathBuf>,
     /// Each `.git` (folder or gitfile) found before the run.
     repos: Vec<PathBuf>,
-    /// Each `core.hooksPath` folder in a share, as it was before the run.
+    /// Each folder in a share that `core.hooksPath` runs hooks from, as it was before the run.
     hooks: Vec<(PathBuf, Listing)>,
     checks: Vec<Check>,
     messages: Option<Messages>,
@@ -58,6 +58,7 @@ pub(crate) fn scan(readwrite: &[String], checks: Vec<Check>, messages: Option<Me
     let hooks = hooks_paths(&repos)
         .into_iter()
         .flatten()
+        .flat_map(with_husky)
         .filter(|folder| roots.iter().any(|r| folder.starts_with(r)))
         .map(|folder| {
             let listing = listing(&folder);
@@ -305,6 +306,13 @@ fn hooks_path(dot_git: &Path) -> Option<PathBuf> {
         .ok()?;
     let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
     (output.status.success() && !value.is_empty()).then(|| work_tree.join(value))
+}
+
+/// The hooks folder, and the one above it when it's Husky 9's `_`, whose scripts run the
+/// hook of the same name there.
+fn with_husky(hooks: PathBuf) -> Vec<PathBuf> {
+    let above = hooks.parent().filter(|_| hooks.ends_with("_")).map(Path::to_path_buf);
+    std::iter::once(hooks).chain(above).collect()
 }
 
 fn listing(folder: &Path) -> Listing {
