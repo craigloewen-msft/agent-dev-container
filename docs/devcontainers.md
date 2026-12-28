@@ -179,11 +179,11 @@ need to be on Windows, such as `node_modules` in the workspace:
 * **Changing a definition can add host mounts or pass Windows environment variables in**,
   and an agent can edit its own definition. That's why a changed definition only runs
   after you approve it in a terminal (see [Approval](#approval)).
-* **Your organization's image policy applies.** When an administrator sets MXC's registry
-  allowlist (`HKLM\SOFTWARE\Policies\Mxc\WslcAllowedImageRegistries`), a definition whose
-  `image` (or Dockerfile `FROM`) is from another registry fails before anything is pulled
-  or started, saying which registries are allowed and how to fix it. This applies even to
-  images already cached.
+* **Limiting which registries images come from is up to WSL.** Images are pulled and built by
+  `wslc`, which applies WSL's own policy, "Allowlist for WSL container registries"
+  (`HKLM\SOFTWARE\Policies\WSL\WSLContainerRegistryAllowlist`). MXC's allowlist
+  (`HKLM\SOFTWARE\Policies\Mxc\WslcAllowedImageRegistries`) only covers images MXC pulls
+  itself, so it doesn't apply to dev containers.
 * Anything installed outside the definition is gone when the agent exits. Project files
   and the agent's config are on Windows and are kept.
 * The agent's own CLI comes from the definition too, typically as a feature. It can update
