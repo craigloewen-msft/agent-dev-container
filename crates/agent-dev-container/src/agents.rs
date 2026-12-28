@@ -49,6 +49,9 @@ impl Agents {
             .map(|c| std::path::absolute(cwd.join(c)).map_err(|e| Error::io(format!("resolving {}", c.display()), e)))
             .transpose()?;
         let workspace = Config::workspace_folder(&cwd)?;
+        if let Some(path) = &config_arg {
+            paths::refuse_network(path, paths::chosen_folder(path, &workspace))?;
+        }
 
         let config_path = match config_arg {
             Some(path) if path.is_file() => {
@@ -213,7 +216,7 @@ impl Session {
     /// Whether the definition file or its Dockerfile changed since [`Agents::up`] (e.g. the
     /// agent edited it).
     pub fn config_changed(&self) -> bool {
-        self.source.changed()
+        self.source.changed(&self.workspace)
     }
 
     /// Applies a definition changed during the session for the next run, asking to approve
@@ -229,7 +232,7 @@ impl Session {
                 Ok(Change::Built)
             }
             Checked::Declined(approved) => {
-                approved.restore()?;
+                approved.restore(&self.workspace)?;
                 Ok(Change::Discarded)
             }
             Checked::Kept(_) => Ok(Change::NotReviewed),

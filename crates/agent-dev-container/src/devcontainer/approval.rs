@@ -43,14 +43,17 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    /// Reads the definition `config` of host folder `workspace`, and its Dockerfile.
+    /// Reads the definition `config` of host folder `workspace`, and its Dockerfile. They're
+    /// read to be reviewed, so before they're approved: neither can be on the network.
     pub fn read(config: &Path, workspace: &Path) -> Result<Source> {
+        paths::refuse_network(config, paths::chosen_folder(config, workspace))?;
         let config = PathBuf::from(paths::host_path(config)?);
         let text = read(&config)?;
         let spec = Config::parse_spec(&text, &config, workspace)?;
         let dockerfile = match spec.dockerfile() {
             Some((file, _)) => {
                 let path = config.parent().unwrap_or(workspace).join(file);
+                paths::refuse_network(&path, paths::chosen_folder(&config, workspace))?;
                 let text = read(&path).map_err(|e| match e {
                     Error::Io { error, .. } => Error::io(format!("reading Dockerfile {}", path.display()), error),
                     e => e,
@@ -62,16 +65,23 @@ impl Source {
         Ok(Source { config, text, dockerfile })
     }
 
-    /// Whether the definition file or the Dockerfile changed on disk since it was read.
-    pub fn changed(&self) -> bool {
-        std::fs::read_to_string(&self.config).ok().as_ref() != Some(&self.text)
-            || self.dockerfile.as_ref().is_some_and(|d| std::fs::read_to_string(&d.path).ok().as_ref() != Some(&d.text))
+    /// Whether the definition file or the Dockerfile changed on disk since it was read for
+    /// host folder `workspace`. One that's now a link to the network has, and isn't opened.
+    pub fn changed(&self, workspace: &Path) -> bool {
+        let chosen = paths::chosen_folder(&self.config, workspace);
+        let same = |path: &Path, text: &str| {
+            paths::network_target(path, chosen).is_none() && std::fs::read_to_string(path).is_ok_and(|now| now == text)
+        };
+        !same(&self.config, &self.text) || self.dockerfile.as_ref().is_some_and(|d| !same(&d.path, &d.text))
     }
 
     /// Writes this version back to its definition file and Dockerfile, discarding what
-    /// changed on disk since.
-    pub fn restore(&self) -> Result<()> {
+    /// changed on disk since it was read for host folder `workspace`. It's an error if either
+    /// is now a link to the network.
+    pub fn restore(&self, workspace: &Path) -> Result<()> {
+        let chosen = paths::chosen_folder(&self.config, workspace);
         let write = |path: &Path, text: &str| {
+            paths::refuse_network(path, chosen)?;
             std::fs::write(path, text).map_err(|e| Error::io(format!("writing {}", path.display()), e))
         };
         write(&self.config, &self.text)?;
@@ -294,6 +304,10 @@ fn review(old: Option<&Source>, new: &Source, workspace: &Path) -> Vec<String> {
         out.push(format!("note: forwards Windows {} to the container", super::port_text(*port)));
     }
     for (what, path) in config.build_inputs() {
+        if let Some(target) = paths::network_target(&path, paths::chosen_folder(config.path(), config.workspace())) {
+            out.push(format!("note: the image build reads {what} {target}, on a network share or device"));
+            continue;
+        }
         let path = paths::host_path(&path).map(PathBuf::from).unwrap_or(path);
         if !paths::is_within(config.workspace(), &path) {
             out.push(format!("note: the image build reads {what} {}, outside the workspace", path.display()));

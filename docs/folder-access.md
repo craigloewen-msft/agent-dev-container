@@ -35,7 +35,8 @@ This is about the running container. The image build isn't limited this way: see
   `core.autocrlf`.
 * Only paths on a drive letter can be shared. UNC paths (`\\server\share`) fail, except
   folders in WSL distros (`\\wsl.localhost\<distro>\...`), which are shared over NFS at
-  their Linux path: see [wsl.md](wsl.md).
+  their Linux path: see [wsl.md](wsl.md). A mount can't be a link to a network share
+  either; use a mapped drive.
 * Shared folders keep Windows semantics: names are case-insensitive, and host files
   appear as `root`, mode `777`.
 

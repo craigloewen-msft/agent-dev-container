@@ -79,6 +79,10 @@ are. So the version that runs is always one you approved:
   ones marked), which host folders it newly shares, which ports it newly forwards, and build
   inputs outside the workspace. Comments and formatting don't count as changes. Control and
   text-direction characters are shown as escapes, e.g. `\u{1b}`.
+* Nothing on a network share (`\\server\share`, or a link to one) is opened before you
+  approve it, since Windows could sign in to that server. The definition and its Dockerfile
+  are read for the review, so they can't be on one; use a mapped drive. A build context or
+  local feature can, and the review names the share.
 * A definition you didn't write (e.g. one committed to a repository you cloned) is
   reviewed in full before its first run.
 * `--rebuild` rebuilds the approved version. To forget approvals, delete the folder.

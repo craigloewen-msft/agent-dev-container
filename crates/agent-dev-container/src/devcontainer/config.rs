@@ -51,9 +51,19 @@ impl Config {
 
     /// The workspace folder for a run started in host directory `cwd`: the nearest folder
     /// (`cwd` or above) with a definition, else the root of the git repository `cwd` is in,
-    /// else `cwd`.
+    /// else `cwd`. It's an error if looking for them would reach the network.
     pub fn workspace_folder(cwd: &Path) -> Result<PathBuf> {
-        Ok(devcontainer_spec::find_workspace(Path::new(&paths::host_path(cwd)?)))
+        let cwd = PathBuf::from(paths::host_path(cwd)?);
+        for folder in cwd.ancestors() {
+            for location in devcontainer_spec::CONFIG_LOCATIONS {
+                paths::refuse_network(&folder.join(location), folder)?;
+            }
+            if Self::find(folder).is_some() {
+                break;
+            }
+            paths::refuse_network(&folder.join(".git"), folder)?;
+        }
+        Ok(devcontainer_spec::find_workspace(&cwd))
     }
 
     /// Writes `contents` as the definition of `workspace` at `.devcontainer\devcontainer.json`,
@@ -163,7 +173,9 @@ impl Config {
                 ));
                 continue;
             };
-            let source = PathBuf::from(paths::host_path(&paths::definition_path(source, &workspace))?);
+            let source = paths::definition_path(source, &workspace);
+            paths::refuse_network(&source, &workspace)?;
+            let source = PathBuf::from(paths::host_path(&source)?);
             if !source.exists() {
                 return Err(invalid(format!("mount source {} does not exist", source.display())));
             }

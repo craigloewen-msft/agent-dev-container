@@ -33,30 +33,84 @@ pub fn container_path(path: impl AsRef<Path>) -> Result<String> {
 /// The normalized host spelling agent-dev-container mounts `path` under: absolute, resolved to the
 /// real location when it exists, without a `\\?\` prefix, and on a drive letter or in a WSL
 /// distro (as `\\wsl.localhost\<distro>\...`; a distro's `/mnt/<drive>` folders are given as
-/// the drive path they are).
+/// the drive path they are). Other paths are refused before anything is opened, but links are
+/// followed wherever they lead: see [`refuse_network`].
 pub(crate) fn host_path(path: &Path) -> Result<String> {
-    let absolute = std::path::absolute(path).map_err(|e| Error::io(format!("resolving {}", path.display()), e))?;
-    let absolute = normalize(&strip_verbatim(&absolute.to_string_lossy()));
+    let absolute = absolute(path).map_err(|e| Error::io(format!("resolving {}", path.display()), e))?;
+    if to_container(&absolute).is_none() {
+        return Err(Error::Config(format!(
+            "{absolute} is not on a drive letter or in a WSL distro, so it can't be shared with the container"
+        )));
+    }
     // Canonicalizing resolves links and the on-disk letter case, so different spellings of
     // one folder share one mount. A mapped network drive canonicalizes to a UNC path,
     // which can't be mounted, so keep the drive spelling then.
-    let host = match std::fs::canonicalize(path) {
-        Ok(real) => {
-            let real = normalize(&strip_verbatim(&real.to_string_lossy()));
-            if to_container(&real).is_some() {
-                real
-            } else {
-                absolute
-            }
+    let real = std::fs::canonicalize(&absolute).ok().map(|real| normalize(&strip_verbatim(&real.to_string_lossy())));
+    Ok(real.filter(|real| to_container(real).is_some()).unwrap_or(absolute))
+}
+
+/// `path` as an absolute path, by its text alone: without `.`, `..` or a `\\?\` prefix, and
+/// [normalized](normalize).
+fn absolute(path: &Path) -> std::io::Result<String> {
+    let plain = strip_verbatim(&std::path::absolute(path)?.to_string_lossy());
+    Ok(normalize(&std::path::absolute(plain)?.to_string_lossy()))
+}
+
+/// The network share (or device) that opening `path` would reach, found without contacting
+/// it: Windows can sign in to a server it opens a path on, so a path from a definition that
+/// isn't approved is checked with this first. Mapped drives don't count, since the user chose
+/// their server, and nor do links leading to folder `chosen` (see [`chosen_folder`]).
+pub(crate) fn network_target(path: &Path, chosen: &Path) -> Option<String> {
+    /// The most links Windows follows in one path.
+    const MAX_LINKS: usize = 63;
+    let mut path = absolute(path).ok()?;
+    for _ in 0..=MAX_LINKS {
+        if wsl_path(&path).is_some() {
+            return None;
         }
-        Err(_) => absolute,
-    };
-    if to_container(&host).is_none() {
-        return Err(Error::Config(format!(
-            "{host} is not on a drive letter or in a WSL distro, so it can't be shared with the container"
-        )));
+        if to_container(&path).is_none() {
+            return Some(path.trim_end_matches('\\').to_string());
+        }
+        // The outermost link is replaced first, so looking at the next one doesn't follow it.
+        // Without a trailing `\`, which would follow the last one.
+        let full: PathBuf = Path::new(&path).components().collect();
+        let mut folders: Vec<&Path> = full.ancestors().filter(|f| !is_within(f, chosen)).collect();
+        folders.reverse();
+        let followed = folders.into_iter().find_map(|link| {
+            if !link.symlink_metadata().ok()?.is_symlink() {
+                return None;
+            }
+            let target = std::fs::read_link(link).ok()?;
+            // A disk mounted in a folder, not a path on one.
+            if target.to_string_lossy().strip_prefix(r"\\?\Volume{").is_some_and(|id| id.ends_with(r"}\")) {
+                return None;
+            }
+            Some(link.parent()?.join(target).join(full.strip_prefix(link).ok()?))
+        })?;
+        path = absolute(&followed).ok()?;
     }
-    Ok(host)
+    None
+}
+
+/// An error if opening `path` would reach the network (see [`network_target`]).
+pub(crate) fn refuse_network(path: &Path, chosen: &Path) -> Result<()> {
+    match network_target(path, chosen) {
+        Some(target) => Err(Error::DevContainer(format!(
+            "{} is on a network share or device ({target}), which isn't opened for a dev container definition; \
+             copy it to a local folder or use a mapped drive",
+            path.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The folder the user chose by running definition `config` in `workspace`: the workspace, or
+/// the definition's folder if it's elsewhere (`--config`). The links leading to it are theirs.
+pub(crate) fn chosen_folder<'a>(config: &'a Path, workspace: &'a Path) -> &'a Path {
+    match config.parent() {
+        Some(folder) if !is_within(workspace, config) => folder,
+        _ => workspace,
+    }
 }
 
 fn strip_verbatim(path: &str) -> String {
@@ -94,7 +148,7 @@ pub(crate) fn wsl_path(path: &str) -> Option<(String, String)> {
         .find(|prefix| lower.starts_with(*prefix))
         .map(|prefix| &path[prefix.len()..])?;
     let (distro, linux) = rest.split_once('\\').unwrap_or((rest, ""));
-    if distro.is_empty() {
+    if ["", ".", ".."].contains(&distro) {
         return None;
     }
     let linux: Vec<&str> = linux.split('\\').filter(|c| !c.is_empty()).collect();
