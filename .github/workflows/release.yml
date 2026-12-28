@@ -1,6 +1,7 @@
 name: Release
 
 # Push a tag like v1.0.0 to publish a release with agent-dev-container-windows-x64.zip.
+# The tag must be "v" plus the version in Cargo.toml.
 on:
   push:
     tags: ["v*"]
@@ -21,6 +22,15 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           rustup target add x86_64-unknown-linux-musl
+      - name: Check that the tag matches the version
+        shell: pwsh
+        run: |
+          $package = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages |
+            Where-Object name -eq 'agent-dev-container'
+          $expected = "v$($package.version)"
+          if ($env:GITHUB_REF_NAME -cne $expected) {
+            throw "Tag $env:GITHUB_REF_NAME does not match the version in Cargo.toml: expected $expected"
+          }
       - run: cargo build --release --locked -p agent-dev-container
       - name: Package
         shell: pwsh
