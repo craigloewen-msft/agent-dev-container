@@ -21,6 +21,7 @@ What still holds:
 ```powershell
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked
+cargo clippy -p agent-dev-container-pty-shim -p agent-dev-container-protocol --all-targets --locked --target x86_64-unknown-linux-musl
 cargo build --workspace --locked
 cargo test --workspace --locked
 cargo test --workspace --locked -- --ignored   # checks against live services, before a release
