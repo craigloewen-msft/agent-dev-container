@@ -49,6 +49,8 @@ mod progress;
 mod sandbox;
 mod shim;
 mod supported;
+#[cfg(test)]
+mod tests;
 mod wsl;
 
 use agents::{AgentArgs, Agents, Change, Session};

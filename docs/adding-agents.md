@@ -63,6 +63,8 @@ fn share_config(sandbox: Sandbox) -> Sandbox {
   `.watch(rel, parts, advice)` warns when the run ends if `parts` of a file that must stay
   writable changed (Claude's MCP servers in `.claude.json`). If a run doesn't end cleanly,
   these checks run at the next start.
+* Add what the agent may and may not write to the table in
+  [`tests/isolation.rs`](../crates/agent-dev-container/src/tests/isolation.rs).
 * A missing path is created first: a folder, or a file with the given content.
 * The links (`ln -sfn`) are made at the start of every run. Writes through a symlinked
   single file work: the agent saving `~/.claude.json` updates the Windows file.

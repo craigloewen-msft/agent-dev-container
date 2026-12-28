@@ -317,32 +317,3 @@ fn listing(folder: &Path) -> Listing {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hooks_paths_are_in_the_order_of_the_repositories() {
-        let root = std::env::temp_dir().join(format!("agent-dev-container-guard-{}", std::process::id()));
-        let repos: Vec<PathBuf> = (0..MAX_GIT * 2 + 1).map(|i| root.join(i.to_string()).join(".git")).collect();
-        for (i, dot_git) in repos.iter().enumerate() {
-            // One doesn't exist, so git fails there.
-            if i == 3 {
-                continue;
-            }
-            // The least git takes for a repository; `git init` for each is slow.
-            fs::create_dir_all(dot_git.join("objects")).unwrap();
-            fs::create_dir_all(dot_git.join("refs")).unwrap();
-            fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-            fs::write(dot_git.join("config"), format!("[core]\n\thooksPath = .hooks-{i}\n")).unwrap();
-        }
-
-        // Not the folders written above: git's environment can override them.
-        let expected: Vec<_> = repos.iter().map(|dot_git| hooks_path(dot_git)).collect();
-        let found = hooks_paths(&repos);
-        let _ = fs::remove_dir_all(&root);
-        assert_eq!(found, expected);
-        assert_eq!(hooks_paths(&[]), Vec::new());
-    }
-}

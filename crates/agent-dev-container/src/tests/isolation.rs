@@ -1,0 +1,167 @@
+//! Isolation: the container sees and reaches only what's shared with it, and can't leave code
+//! behind that Windows would run without a warning. Checked on the request MXC is given.
+
+use super::{addresses, scratch, write};
+use crate::config::HostConfig;
+use crate::devcontainer::Messages;
+use crate::paths::{self, Access};
+use crate::sandbox::Run;
+use crate::{shim, supported, Sandbox};
+use mxc_sdk::v1::{ContainerRequest, NetworkAction, NetworkPortPolicy, NetworkProtocol};
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use Access::{ReadOnly, ReadWrite};
+
+fn request(sandbox: &Sandbox) -> (ContainerRequest, Run) {
+    sandbox.build_request("true", &[]).unwrap()
+}
+
+/// The host paths the container gets, besides agent-dev-container's own shim.
+fn shares(request: &ContainerRequest) -> BTreeMap<PathBuf, Access> {
+    let shim = paths::host_path(&shim::dir()).unwrap();
+    let files = request.filesystem.as_ref().unwrap();
+    let readwrite = files.readwrite_paths.iter().map(|path| (path, ReadWrite));
+    let readonly = files.readonly_paths.iter().map(|path| (path, ReadOnly));
+    readwrite.chain(readonly).filter(|(path, _)| **path != shim).map(|(path, access)| (path.into(), access)).collect()
+}
+
+#[test]
+fn the_container_gets_only_what_is_shared() {
+    let root = PathBuf::from(paths::host_path(&scratch("shares")).unwrap());
+    for file in [r"app\.git\HEAD", r"app\nested\.git", r"app\docs\a.md", r"notes\.git\HEAD", "secret.txt"] {
+        write(root.join(file), "");
+    }
+    type Share = fn(Sandbox, &Path) -> Sandbox;
+    type Row = (&'static str, Share, &'static [(&'static str, Access)]);
+    let rows: [Row; 5] = [
+        ("nothing by default", |sandbox, _| sandbox, &[]),
+        (
+            "the working directory, but no .git folder or file in it is writable",
+            |sandbox, root| sandbox.working_dir(root.join("app")),
+            &[("app", ReadWrite), (r"app\.git", ReadOnly), (r"app\nested\.git", ReadOnly)],
+        ),
+        (
+            "nor in another shared folder",
+            |sandbox, root| sandbox.share(root.join("notes"), ReadWrite),
+            &[("notes", ReadWrite), (r"notes\.git", ReadOnly)],
+        ),
+        (
+            "a folder shared read-only is",
+            |sandbox, root| sandbox.share(root.join("notes"), ReadOnly),
+            &[("notes", ReadOnly)],
+        ),
+        (
+            "also inside a writable one",
+            |sandbox, root| sandbox.share(root.join("notes"), ReadWrite).share(root.join(r"notes\.git"), ReadOnly),
+            &[("notes", ReadWrite), (r"notes\.git", ReadOnly)],
+        ),
+    ];
+    for (rule, share, expected) in rows {
+        let (request, _run) = request(&share(Sandbox::new("image"), &root));
+        let expected = expected.iter().map(|(path, access)| (root.join(path), *access)).collect();
+        assert_eq!(shares(&request), expected, "{rule}");
+    }
+}
+
+/// What an agent on Windows runs or follows is read-only; what it saves as it runs isn't.
+#[test]
+fn agents_can_write_their_data_but_not_their_settings() {
+    let rows = [
+        ("claude", r".claude\settings.json", ReadOnly),
+        ("claude", r".claude\plugins\a\plugin.json", ReadOnly),
+        ("claude", r".claude\state\hooks-consent.json", ReadOnly),
+        ("claude", r".claude\something-new.json", ReadOnly),
+        ("claude", r".claude\.credentials.json", ReadWrite),
+        ("claude", r".claude\projects\a.jsonl", ReadWrite),
+        ("claude", r".claude\.update.lock", ReadWrite),
+        ("copilot", r".copilot\mcp-config.json", ReadOnly),
+        ("copilot", r".copilot\hooks\a.json", ReadOnly),
+        ("copilot", r".copilot\session-state\a.json", ReadWrite),
+        ("devin", r"AppData\Roaming\devin\mcp_config.json", ReadOnly),
+        ("devin", r"AppData\Roaming\devin\cli\plugins\a.json", ReadOnly),
+        ("devin", r"AppData\Roaming\devin\cli\sessions\a.json", ReadWrite),
+    ];
+    scratch("agents");
+    let profile = PathBuf::from(paths::host_path(Path::new(&std::env::var_os("USERPROFILE").unwrap())).unwrap());
+    for (_, file, _) in rows {
+        write(profile.join(file), "{}");
+    }
+    for agent in supported::ALL {
+        let (request, _run) = request(&(agent.share_config)(Sandbox::new("image")));
+        let shares = shares(&request);
+        for (_, file, expected) in rows.iter().filter(|(name, ..)| *name == agent.name) {
+            let access = profile.join(file).ancestors().find_map(|path| shares.get(path).copied());
+            assert_eq!(access, Some(*expected), "{file}");
+        }
+        assert!(rows.iter().any(|(name, ..)| *name == agent.name), "{} has no rows", agent.name);
+    }
+}
+
+#[test]
+fn only_allowed_public_addresses_can_be_reached() {
+    scratch("network");
+    // A name can resolve to anything; this one resolves to Windows itself.
+    let (request, _run) = request(&Sandbox::new("image").allow_hosts(&["localhost"]));
+    let network = request.network.unwrap();
+    let (egress, ingress) = (network.egress.unwrap(), network.ingress.unwrap());
+    let defaults = [egress.default, ingress.default, ingress.host_loopback];
+    assert_eq!(defaults, [const { Some(NetworkAction::Deny) }; 3]);
+
+    let https = NetworkPortPolicy { protocol: Some(NetworkProtocol::Tcp), port: Some(443), end_port: None };
+    let mut allowed = Vec::new();
+    for rule in egress.allow.unwrap() {
+        assert_eq!(rule.ports, Some(vec![https.clone()]));
+        allowed.extend(rule.to.expect("a rule without addresses allows all").into_iter().map(|to| to.cidr));
+    }
+    for (what, address, expected) in [
+        ("GitHub", "140.82.112.3", true),
+        ("Anthropic", "160.79.104.10", true),
+        ("any other public address", "8.8.8.8", false),
+        ("Windows", "127.0.0.1", false),
+        ("the local network", "192.168.1.1", false),
+        ("a cloud metadata service", "169.254.169.254", false),
+    ] {
+        let address = u32::from(address.parse::<Ipv4Addr>().unwrap());
+        assert_eq!(allowed.iter().any(|cidr| addresses(cidr).contains(&address)), expected, "{what}");
+    }
+}
+
+#[test]
+fn code_left_for_windows_to_run_is_reported() {
+    // What happens during the run, and the path the user is warned about.
+    let rows: [(&str, &str, Option<&str>); 4] = [
+        ("an edited file isn't", r"app\main.rs", None),
+        ("a new repository", r"app\new\.git\config", Some(r"app\new\.git")),
+        ("a changed hook outside .git", r"app\.husky\pre-commit", Some(r"app\.husky")),
+        ("a new entry in an agent's config", r"config\hooks.json", Some("config")),
+    ];
+    for (i, (rule, written, reported)) in rows.into_iter().enumerate() {
+        let root = scratch(&format!("report-{i}"));
+        let app = root.join("app");
+        write(app.join(r".husky\commit-msg"), "");
+        for args in [&["init", "-q"][..], &["config", "core.hooksPath", ".husky"]] {
+            assert!(Command::new("git").arg("-C").arg(&app).args(args).status().unwrap().success());
+        }
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let log = messages.clone();
+        let sandbox = Sandbox::new("image")
+            .working_dir(&app)
+            .config(HostConfig::dir(root.join("config")).writable_only(&["data/"], &["settings.json"], ""))
+            .progress(Messages::new(move |message| log.lock().unwrap().push(message.to_string())), "");
+        let (_, mut run) = request(&sandbox);
+        messages.lock().unwrap().clear();
+
+        write(root.join(written), "changed");
+        run.guard.report();
+
+        let messages = messages.lock().unwrap();
+        assert_eq!(messages.len(), reported.iter().len(), "{rule}: {messages:?}");
+        if let Some(path) = reported {
+            let path = paths::host_path(&root.join(path)).unwrap();
+            assert!(messages[0].contains(&path), "{rule}: {messages:?}");
+        }
+    }
+}

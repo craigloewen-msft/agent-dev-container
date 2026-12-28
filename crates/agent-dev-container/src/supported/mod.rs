@@ -81,38 +81,3 @@ pub const ALL: &[&Supported] = &[&claude::CLAUDE, &copilot::COPILOT, &devin::DEV
 pub fn find(name: &str) -> Option<&'static Supported> {
     ALL.iter().copied().find(|s| s.name == name)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_missing_agent_is_reported_with_the_feature_that_installs_it() {
-        let features = [
-            ("claude", "ghcr.io/craigloewen-msft/devcontainer-claude-code/claude-code:1"),
-            ("copilot", "ghcr.io/craigloewen-msft/devcontainer-copilot/copilot:1"),
-            ("devin", "ghcr.io/craigloewen-msft/devcontainer-devin/devin:1"),
-        ];
-        assert_eq!(features.map(|(name, _)| name).as_slice(), ALL.iter().map(|a| a.name).collect::<Vec<_>>());
-        for (name, feature) in features {
-            let agent = find(name).unwrap();
-            let check = agent.installed_check(Path::new(r"C:\src\app\devcontainer.json"));
-            assert!(check.starts_with(&format!("command -v {} >", agent.program)), "{check}");
-            assert!(check.contains(r"C:\src\app\devcontainer.json"), "{check}");
-            assert!(check.contains(agent.title), "{check}");
-            assert!(check.contains(&format!("\"{feature}\": {{")), "{check}");
-        }
-    }
-
-    #[test]
-    fn a_template_without_features_gives_general_advice() {
-        let agent = Supported { template: r#"{ "image": "x" }"#, ..copilot::COPILOT };
-        assert_eq!(agent.install_advice(), "Install it in that file, then run again and approve the change.");
-    }
-
-    #[test]
-    fn the_definition_path_is_quoted_for_the_shell() {
-        let check = copilot::COPILOT.installed_check(Path::new(r"C:\it's $(here)\devcontainer.json"));
-        assert!(check.contains(r"C:\it'\''s $(here)\devcontainer.json"), "{check}");
-    }
-}

@@ -18,7 +18,10 @@ Before sending a pull request:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
 cargo build --workspace
+cargo test --workspace
 ```
+
+[AGENTS.md](AGENTS.md) says when a change needs a test and where it goes. Most don't need one.
 
 [docs/architecture.md](docs/architecture.md) explains how the pieces fit together, and
 [docs/adding-agents.md](docs/adding-agents.md) how to add an agent.

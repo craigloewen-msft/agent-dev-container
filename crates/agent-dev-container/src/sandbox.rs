@@ -124,7 +124,7 @@ const ALLOWED_RANGES: &[&str] = &[
 /// published ones, run
 /// `cargo test -p agent-dev-container github_ranges_are_current -- --ignored`.
 #[rustfmt::skip]
-const GITHUB_RANGES: &[&str] = &[
+pub(crate) const GITHUB_RANGES: &[&str] = &[
     "4.149.56.144/28", "4.149.173.80/28", "4.158.254.48/28", "4.159.108.160/28", "4.159.197.192/28",
     "4.163.8.144/28", "4.186.157.192/28", "4.187.247.160/28", "4.195.217.80/28", "4.196.32.112/28",
     "4.207.215.240/28", "4.208.26.193/32", "4.208.26.197/32", "4.208.26.198/32", "4.208.26.200/32",
@@ -681,96 +681,4 @@ fn prelude(links: &[(String, String)], files: &[(String, String)]) -> Result<Str
         prelude += &crate::config::write_command(rel, contents)?;
     }
     Ok(prelude)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeSet;
-    use std::time::Duration;
-
-    /// An IPv4 range: its first address and prefix length.
-    type Range = (u32, u8);
-
-    fn parse(cidr: &str) -> Range {
-        let (address, prefix) = cidr.split_once('/').expect(cidr);
-        (address.parse::<Ipv4Addr>().expect(cidr).into(), prefix.parse().expect(cidr))
-    }
-
-    fn contains(outer: Range, inner: Range) -> bool {
-        outer.1 <= inner.1 && (outer.0 ^ inner.0).checked_shr(32 - u32::from(outer.1)).unwrap_or(0) == 0
-    }
-
-    /// The fewest ranges covering the same addresses: without those inside others, and with
-    /// adjacent halves joined.
-    fn collapse(ranges: impl IntoIterator<Item = Range>) -> BTreeSet<Range> {
-        let mut collapsed = BTreeSet::new();
-        for mut range in ranges {
-            if collapsed.iter().any(|&other| contains(other, range)) {
-                continue;
-            }
-            collapsed.retain(|&other| !contains(range, other));
-            while range.1 > 0 && collapsed.remove(&(range.0 ^ (1 << (32 - range.1)), range.1)) {
-                range = (range.0 & !(1 << (32 - range.1)), range.1 - 1);
-            }
-            collapsed.insert(range);
-        }
-        collapsed
-    }
-
-    #[test]
-    fn ranges_collapse() {
-        let collapsed = |cidrs: &[&str]| collapse(cidrs.iter().map(|cidr| parse(cidr)));
-        let expected = |cidrs: &[&str]| cidrs.iter().map(|cidr| parse(cidr)).collect::<BTreeSet<_>>();
-        // Halves join, repeatedly and in any order.
-        assert_eq!(collapsed(&["10.0.0.32/27", "10.0.0.16/28", "10.0.0.0/28"]), expected(&["10.0.0.0/26"]));
-        // Neighbors that aren't halves of one range don't.
-        let neighbors = ["10.0.0.16/28", "10.0.0.32/28"];
-        assert_eq!(collapsed(&neighbors), expected(&neighbors));
-        // Duplicates and ranges inside others go, whichever comes first.
-        assert_eq!(
-            collapsed(&["10.0.0.5/32", "10.0.0.0/24", "10.0.0.0/24", "10.0.0.9/32"]),
-            expected(&["10.0.0.0/24"])
-        );
-    }
-
-    /// Compares [`GITHUB_RANGES`] with the ranges GitHub publishes now. Run it with
-    /// `cargo test -p agent-dev-container github_ranges_are_current -- --ignored`.
-    #[test]
-    #[ignore = "needs the network"]
-    fn github_ranges_are_current() {
-        let mut response = crate::devcontainer::http_agent(Duration::from_secs(60))
-            .get("https://api.github.com/meta")
-            .call()
-            .expect("downloading GitHub's ranges");
-        let body = response.body_mut().read_to_string().expect("reading GitHub's ranges");
-        let meta: serde_json::Value = serde_json::from_str(&body).expect("parsing GitHub's ranges");
-        let published = collapse(["web", "api", "git"].into_iter().flat_map(|service| {
-            let cidrs = meta[service].as_array().unwrap_or_else(|| panic!("GitHub lists no {service} ranges"));
-            let cidrs = cidrs.iter().map(|cidr| cidr.as_str().expect("a range is a string"));
-            cidrs.filter(|cidr| !cidr.contains(':')).map(parse).collect::<Vec<_>>()
-        }));
-        assert!(!published.is_empty(), "GitHub lists no IPv4 ranges");
-
-        let allowed = collapse(GITHUB_RANGES.iter().map(|cidr| parse(cidr)));
-        // The ranges in `ranges` that `others` don't cover.
-        let uncovered = |ranges: &BTreeSet<Range>, others: &BTreeSet<Range>| -> Vec<String> {
-            ranges
-                .iter()
-                .filter(|&&range| !others.iter().any(|&other| contains(other, range)))
-                .map(|&(address, prefix)| format!("{}/{prefix}", Ipv4Addr::from(address)))
-                .collect()
-        };
-        // Stale ranges matter too: they may belong to someone else now.
-        let (missing, stale) = (uncovered(&published, &allowed), uncovered(&allowed, &published));
-        assert!(
-            missing.is_empty() && stale.is_empty(),
-            "{} of GitHub's {} ranges are missing:\n{}\n{} ranges are no longer GitHub's:\n{}",
-            missing.len(),
-            published.len(),
-            missing.join("\n"),
-            stale.len(),
-            stale.join("\n")
-        );
-    }
 }

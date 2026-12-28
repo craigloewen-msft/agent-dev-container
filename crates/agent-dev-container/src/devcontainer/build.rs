@@ -120,7 +120,7 @@ fn fetch(reference: &OciReference, written: &str, refresh: bool, messages: &Mess
 
 /// An HTTP client using the Windows certificate store, so it works behind TLS-inspecting
 /// proxies, and `HTTPS_PROXY`/`ALL_PROXY`.
-pub(crate) fn http_agent(timeout: Duration) -> ureq::Agent {
+fn http_agent(timeout: Duration) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
