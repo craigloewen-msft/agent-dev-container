@@ -5,8 +5,8 @@ mod claude;
 mod copilot;
 mod devin;
 
-use crate::shim::quote;
 use crate::Sandbox;
+use devcontainer_spec::shell_quote;
 use std::path::Path;
 
 /// An agent CLI agent-dev-container runs in dev containers.
@@ -47,8 +47,8 @@ impl Supported {
         );
         format!(
             "command -v {} >/dev/null 2>&1 || {{ printf '%s\\n' {} >&2; exit 127; }}; ",
-            quote(self.program),
-            quote(&message)
+            shell_quote(self.program),
+            shell_quote(&message)
         )
     }
 

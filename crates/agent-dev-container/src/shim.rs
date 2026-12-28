@@ -8,6 +8,7 @@
 //! when a run last used it, so the ones of other versions can be removed ([`remove_old`]).
 
 use crate::{attach, images, Error, Result};
+use devcontainer_spec::shell_quote;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -86,8 +87,8 @@ pub(crate) fn command<S: AsRef<str>>(shim: &Path, argv: &[S], cols: u16, rows: u
     if argv.is_empty() {
         return Err(Error::Config("the command to run is empty".into()));
     }
-    let argv: Vec<String> = argv.iter().map(|a| quote(a.as_ref())).collect();
-    start(shim, &format!("--cols {cols} --rows {rows} --term {} -- {}", quote(term), argv.join(" ")))
+    let argv: Vec<String> = argv.iter().map(|a| shell_quote(a.as_ref())).collect();
+    start(shim, &format!("--cols {cols} --rows {rows} --term {} -- {}", shell_quote(term), argv.join(" ")))
 }
 
 /// A `sh -c` script that runs its arguments with the environment of the container's first
@@ -101,21 +102,11 @@ pub(crate) fn attach_script(shim: &Path) -> Result<String> {
 /// Mounted host files may lack the exec bit, so the shim is copied to `/tmp` first when
 /// it isn't directly executable.
 fn start(shim: &Path, args: &str) -> Result<String> {
-    let shim = quote(&crate::paths::container_path(shim)?);
+    let shim = shell_quote(&crate::paths::container_path(shim)?);
     Ok(format!(
         "s={shim}; if [ ! -x \"$s\" ]; then t=/tmp/.agent-dev-container-pty-shim-$$ && cp \"$s\" \"$t\" && chmod 755 \"$t\" && s=\"$t\"; fi; \
          exec \"$s\" {args}"
     ))
-}
-
-/// Quotes `arg` for a POSIX shell.
-pub(crate) fn quote(arg: &str) -> String {
-    let safe = !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./=:,+@%".contains(&b));
-    if safe {
-        arg.to_string()
-    } else {
-        format!("'{}'", arg.replace('\'', r"'\''"))
-    }
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {

@@ -513,7 +513,7 @@ impl Sandbox {
             wsl::serve(&wsl_shares, working_directory.as_deref().filter(|_| wsl_working_directory.is_some()))?
         };
         if let Some(linux) = &wsl_working_directory {
-            command = format!("cd {} || exit 1; ", shim::quote(linux)) + &command;
+            command = format!("cd {} || exit 1; ", devcontainer_spec::shell_quote(linux)) + &command;
             working_directory = None;
         }
         // MXC names the run's session after its container, which the mounts are made and old

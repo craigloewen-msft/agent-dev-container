@@ -18,9 +18,8 @@ pub(crate) use build::{dockerfile_id, remove_interrupted_builds};
 pub use config::Config;
 
 use crate::paths::{self, Access};
-use crate::shim::quote;
 use crate::{Result, Sandbox};
-use devcontainer_spec::LifecycleStage;
+use devcontainer_spec::{shell_quote, LifecycleStage};
 use owo_colors::OwoColorize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -204,22 +203,22 @@ impl DevContainer {
     /// one fails), then the start commands (warning if one fails). Every run is in a fresh
     /// container, so both run every time. Their output goes to stderr and they get no input.
     fn setup_script(&self) -> Result<String> {
-        let workspace = quote(&paths::container_path(&self.workspace)?);
+        let workspace = shell_quote(&paths::container_path(&self.workspace)?);
         let run = |c: &Command, on_failure: &str| {
             format!(
                 "printf '%s\\n' {} >&2; (cd {workspace} && {}) </dev/null >&2 || {on_failure}; ",
-                quote(&format!("Running {}: {}", c.stage, c.command)),
+                shell_quote(&format!("Running {}: {}", c.stage, c.command)),
                 c.command
             )
         };
         let mut script = String::new();
         for command in &self.create_commands {
             let message = format!("error: {} failed; fix it in {} and run again", command.stage, self.config.display());
-            script += &run(command, &format!("{{ printf '%s\\n' {} >&2; exit 1; }}", quote(&message)));
+            script += &run(command, &format!("{{ printf '%s\\n' {} >&2; exit 1; }}", shell_quote(&message)));
         }
         for command in &self.start_commands {
             let message = format!("warning: {} failed", command.stage);
-            script += &run(command, &format!("printf '%s\\n' {} >&2", quote(&message)));
+            script += &run(command, &format!("printf '%s\\n' {} >&2", shell_quote(&message)));
         }
         Ok(script)
     }

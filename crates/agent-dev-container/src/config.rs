@@ -3,8 +3,8 @@
 
 use crate::guard::{fingerprint, Check, Snapshot};
 use crate::paths;
-use crate::shim::quote;
 use crate::{Error, Result};
+use devcontainer_spec::shell_quote;
 use std::path::{Path, PathBuf};
 
 /// A host config folder or file that the container uses directly, shared read-write: what
@@ -269,8 +269,8 @@ pub(crate) fn write_command(rel: &str, contents: &str) -> Result<String> {
     Ok(format!(
         "f=\"$HOME\"/{rel}; {{ mkdir -p \"${{f%/*}}\" && rm -f \"$f\" && printf '%s' {contents} > \"$f\"; }} 2>/dev/null \
          || echo \"agent-dev-container: couldn't write $f\" >&2; ",
-        rel = quote(&relative(rel)?),
-        contents = quote(contents),
+        rel = shell_quote(&relative(rel)?),
+        contents = shell_quote(contents),
     ))
 }
 
@@ -279,7 +279,7 @@ pub(crate) fn link_command(rel: &str, target: &str) -> String {
     format!(
         "l=\"$HOME\"/{rel}; if [ -L \"$l\" ] || [ ! -e \"$l\" ]; then mkdir -p \"${{l%/*}}\" && ln -sfn {target} \"$l\"; \
          else echo \"agent-dev-container: $l already exists in the container, so it doesn't use the shared {target}\" >&2; fi; ",
-        rel = quote(rel),
-        target = quote(target),
+        rel = shell_quote(rel),
+        target = shell_quote(target),
     )
 }

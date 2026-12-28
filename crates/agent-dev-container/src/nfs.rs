@@ -16,6 +16,7 @@
 //! so they're bound aside and back on top of it, and the command also waits for that.
 
 use crate::{Error, Result};
+use devcontainer_spec::shell_quote;
 use std::hash::{BuildHasher, Hasher};
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -92,11 +93,11 @@ impl Mounts {
                 "__adc_i=0; while ! {condition}; do \
                  __adc_i=$((__adc_i+1)); if [ \"$__adc_i\" -ge {WAIT_TENTHS} ]; then \
                  echo {msg} >&2; exit 125; fi; sleep 0.1; done; ",
-                msg = sh_quote(&format!("agent-dev-container: {what} did not appear")),
+                msg = shell_quote(&format!("agent-dev-container: {what} did not appear")),
             )
         };
         for mount in &self.mounts {
-            let needle = sh_quote(&format!(" {} nfs ", mounts_escape(target(mount))));
+            let needle = shell_quote(&format!(" {} nfs ", mounts_escape(target(mount))));
             script +=
                 &wait(format!("grep -qF -- {needle} /proc/self/mounts"), &format!("the NFS mount {}", target(mount)));
         }
@@ -106,10 +107,10 @@ impl Mounts {
             if around.is_empty() {
                 continue;
             }
-            let needle = sh_quote(&format!(" {} ", mounts_escape(volume)));
+            let needle = shell_quote(&format!(" {} ", mounts_escape(volume)));
             let mut patterns = format!("-e {needle}");
             for mount in around {
-                patterns += &format!(" -e {}", sh_quote(&format!(" {} nfs ", mounts_escape(target(mount)))));
+                patterns += &format!(" -e {}", shell_quote(&format!(" {} nfs ", mounts_escape(target(mount)))));
             }
             script += &wait(
                 format!("grep -F {patterns} /proc/self/mounts | tail -n 1 | grep -qF -- {needle}"),
@@ -182,7 +183,7 @@ impl Mounts {
             // after (at a folder made in the export if it has none).
             let (mut aside, mut back) = (String::new(), String::new());
             for (i, volume) in self.volumes_in(mount).enumerate() {
-                let v = sh_quote(volume);
+                let v = shell_quote(volume);
                 aside += &format!(
                     "A{i}=$(nsenter -t \"$PID\" -m mktemp -d); nsenter -t \"$PID\" -m mount --bind {v} \"$A{i}\"; "
                 );
@@ -190,7 +191,7 @@ impl Mounts {
                     "nsenter -t \"$PID\" -m mkdir -p {v} || {{ echo {cannot} >&2; exit 1; }}; \
                      nsenter -t \"$PID\" -m mount --bind \"$A{i}\" {v}; \
                      nsenter -t \"$PID\" -m umount \"$A{i}\"; nsenter -t \"$PID\" -m rmdir \"$A{i}\"; ",
-                    cannot = sh_quote(&format!("cannot make the folder for the volume at {volume} in {target}")),
+                    cannot = shell_quote(&format!("cannot make the folder for the volume at {volume} in {target}")),
                 );
             }
             script += &format!(
@@ -201,25 +202,20 @@ impl Mounts {
                  if grep -qF -- \" $M nfs \" /proc/$PID/mounts; then nsenter -t \"$PID\" -m umount -l \"$T\"; fi; \
                  {aside}nsenter -t \"$PID\" -m mkdir -p \"$T\"; \
                  nsenter -t \"$PID\" -m mount -i -t nfs -o {opts} {source} \"$T\"; {back}fi; ",
-                t = sh_quote(target),
-                m = sh_quote(&mounts_escape(target)),
-                probe = sh_quote(&format!("exec 3<>/dev/tcp/{server}")),
-                unreachable = sh_quote(&format!(
+                t = shell_quote(target),
+                m = shell_quote(&mounts_escape(target)),
+                probe = shell_quote(&format!("exec 3<>/dev/tcp/{server}")),
+                unreachable = shell_quote(&format!(
                     "cannot reach the NFS server at {}:{} from the WSLC session",
                     mount.address, mount.port
                 )),
-                port_opt = sh_quote(&format!(",port={},", mount.port)),
-                opts = sh_quote(&options(mount)),
-                source = sh_quote(&format!(":{}", mount.export)),
+                port_opt = shell_quote(&format!(",port={},", mount.port)),
+                opts = shell_quote(&options(mount)),
+                source = shell_quote(&format!(":{}", mount.export)),
             );
         }
         script
     }
-}
-
-/// `s` quoted for a POSIX shell.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 /// `path` as `/proc/*/mounts` writes it (space, tab, newline and backslash octal-escaped).
